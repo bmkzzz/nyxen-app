@@ -1,0 +1,6 @@
+{
+  "name": "Nyxen",
+  "description": "Lector de libros EPUB local con biblioteca personalizable, anotaciones y temas de lectura",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
