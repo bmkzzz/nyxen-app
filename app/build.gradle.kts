@@ -158,7 +158,7 @@ val copyDebugApk by
     tasks.registering(CopyApkTask::class) {
       dependsOn("packageDebug")
       sourceApk.set(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
-      targetApk.set(rootProject.layout.projectDirectory.file("mi-app.apk"))
+      targetApk.set(rootProject.layout.projectDirectory.file("Nyxen.apk"))
     }
 
 tasks.matching { it.name == "assembleDebug" }.configureEach { finalizedBy(copyDebugApk) }
