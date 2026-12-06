@@ -52,6 +52,8 @@ import org.json.JSONObject
 private const val ASSET_HOST = "appassets.androidplatform.net"
 private const val WEB_URL = "https://$ASSET_HOST/index.html"
 private const val EXIT_CONFIRM_WINDOW_MS = 2000L
+private const val MAX_EXPORT_BYTES = 150 * 1024 * 1024
+private const val MAX_EXPORT_DATA_URL_CHARS = 210 * 1024 * 1024
 
 class MainActivity : ComponentActivity() {
   @Volatile private var isReaderActiveInWeb: Boolean = false
@@ -120,11 +122,12 @@ private class NyxenExportBridge(
 
   @JavascriptInterface
   fun saveDataUrl(dataUrl: String?, filename: String?) {
-    if (dataUrl.isNullOrBlank()) return
+    if (dataUrl.isNullOrBlank() || !dataUrl.startsWith("data:") || dataUrl.length > MAX_EXPORT_DATA_URL_CHARS) return
     mainHandler.post {
       val currentUrl = webViewProvider()?.url ?: return@post
       if (!currentUrl.startsWith("https://$ASSET_HOST/")) return@post
       val bytes = decodeDataUrlBytes(dataUrl) ?: return@post
+      if (bytes.size > MAX_EXPORT_BYTES) return@post
       val safeName = sanitizeExportFilename(filename)
       onExportReady(bytes, safeName)
     }
@@ -262,7 +265,15 @@ fun FullscreenWebViewScreen(
             javaScriptEnabled = true
             domStorageEnabled = true
             allowFileAccess = false
+            allowFileAccessFromFileURLs = false
+            allowUniversalAccessFromFileURLs = false
             allowContentAccess = true
+            setGeolocationEnabled(false)
+            @Suppress("DEPRECATION")
+            saveFormData = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+              safeBrowsingEnabled = true
+            }
             mediaPlaybackRequiresUserGesture = false
             useWideViewPort = true
             loadWithOverviewMode = true
@@ -300,7 +311,9 @@ fun FullscreenWebViewScreen(
                 )
             when {
               downloadUrl.startsWith("data:") -> {
+                if (downloadUrl.length > MAX_EXPORT_DATA_URL_CHARS) return@setDownloadListener
                 val bytes = decodeDataUrlBytes(downloadUrl) ?: return@setDownloadListener
+                if (bytes.size > MAX_EXPORT_BYTES) return@setDownloadListener
                 pendingExportBytes = bytes
                 createDocumentLauncher.launch(guessedName)
               }
@@ -328,7 +341,10 @@ fun FullscreenWebViewScreen(
               }
               downloadUrl.startsWith("https://") -> {
                 runCatching {
-                  viewContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)))
+                  val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                  }
+                  viewContext.startActivity(viewIntent)
                 }
               }
             }
@@ -396,19 +412,25 @@ fun FullscreenWebViewScreen(
                     view: WebView?,
                     request: WebResourceRequest?,
                 ): Boolean {
-                  val targetUri: Uri = request?.url ?: return false
-                  val scheme = targetUri.scheme?.lowercase() ?: return false
+                  val targetUri: Uri = request?.url ?: return true
+                  val scheme = targetUri.scheme?.lowercase() ?: return true
                   val host = targetUri.host?.lowercase()
 
                   if (scheme == "https" && host == ASSET_HOST) {
                     return false
                   }
-                  if (scheme == "about" || scheme == "data" || scheme == "blob") {
+                  if (targetUri.toString() == "about:blank") {
                     return false
                   }
 
-                  runCatching {
-                    viewContext.startActivity(Intent(Intent.ACTION_VIEW, targetUri))
+                  // Only permit external HTTP/HTTPS navigation triggered by a genuine user gesture in the main frame
+                  if ((scheme == "https" || scheme == "http") && request.isForMainFrame && request.hasGesture()) {
+                    runCatching {
+                      val externalIntent = Intent(Intent.ACTION_VIEW, targetUri).apply {
+                        addCategory(Intent.CATEGORY_BROWSABLE)
+                      }
+                      viewContext.startActivity(externalIntent)
+                    }
                   }
                   return true
                 }
@@ -482,7 +504,9 @@ private fun openLocalAssetResponse(
         200,
         "OK",
         mapOf(
-            "Access-Control-Allow-Origin" to "*",
+            "Access-Control-Allow-Origin" to "https://$ASSET_HOST",
+            "X-Content-Type-Options" to "nosniff",
+            "Referrer-Policy" to "no-referrer",
             "Cache-Control" to "no-cache",
         ),
         stream,

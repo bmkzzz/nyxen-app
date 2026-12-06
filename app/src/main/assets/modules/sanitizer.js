@@ -117,24 +117,79 @@
     }
   }
 
+  function isSafeHttpsUrl(rawUrl) {
+    const cleaned = stripControlAndTrim(rawUrl);
+    if (!cleaned || /[\u0000-\u001F\u007F"'<>]/.test(cleaned)) return false;
+    return /^https:\/\/[^"'<>\u0000-\u001F\u007F]+/i.test(cleaned);
+  }
+
+  function sanitizeFontName(rawName, fallback = "") {
+    const cleaned = String(rawName || "")
+      .replace(/[\u0000-\u001F\u007F"'`;{}()<>\\]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 64);
+    if (!cleaned || cleaned === "__proto__" || cleaned === "constructor" || cleaned === "prototype") {
+      return fallback;
+    }
+    return cleaned;
+  }
+
+  function decodeHtmlEntitiesForCheck(text) {
+    const namedMap = {
+      colon: ":",
+      tab: "\t",
+      newline: "\n",
+      lt: "<",
+      gt: ">",
+      quot: "\"",
+      apos: "'",
+      amp: "&"
+    };
+    return String(text || "")
+      .replace(/&#x([0-9a-fA-F]+);?/g, (_, hex) => {
+        const cp = parseInt(hex, 16);
+        if (!cp || cp > 0x10ffff) return "";
+        try { return String.fromCodePoint(cp); } catch (e) { return ""; }
+      })
+      .replace(/&#([0-9]+);?/g, (_, dec) => {
+        const cp = parseInt(dec, 10);
+        if (!cp || cp > 0x10ffff) return "";
+        try { return String.fromCodePoint(cp); } catch (e) { return ""; }
+      })
+      .replace(/&(colon|tab|newline|lt|gt|quot|apos|amp);/gi, (_, name) => namedMap[name.toLowerCase()] || "");
+  }
+
   function isSafeSvgMarkupSnippet(svgText) {
     if (!svgText) return false;
-    const low = String(svgText).toLowerCase();
+    const rawLow = String(svgText).toLowerCase();
+    const decodedLow = decodeHtmlEntitiesForCheck(svgText).toLowerCase();
+    const compactDecoded = decodedLow.replace(/[\u0000-\u0020\u007F]+/g, "");
+    const checks = [rawLow, decodedLow];
+    for (let i = 0; i < checks.length; i++) {
+      const low = checks[i];
+      if (
+        /<script\b/.test(low) ||
+        /<style\b/.test(low) ||
+        /<foreignobject\b/.test(low) ||
+        /<iframe\b/.test(low) ||
+        /<object\b/.test(low) ||
+        /<embed\b/.test(low) ||
+        /<animate/.test(low) ||
+        /<set\b/.test(low) ||
+        /<handler\b/.test(low) ||
+        /<feimage\b/.test(low) ||
+        /\bon[a-z0-9_-]+\s*=/.test(low) ||
+        /(?:xlink:)?href\s*=\s*["']?\s*(?:https?:|\/\/|data:)/i.test(low) ||
+        /url\s*\(/i.test(low)
+      ) {
+        return false;
+      }
+    }
     if (
-      /<script\b/.test(low) ||
-      /<foreignobject\b/.test(low) ||
-      /<iframe\b/.test(low) ||
-      /<object\b/.test(low) ||
-      /<embed\b/.test(low) ||
-      /<animate/.test(low) ||
-      /<set\b/.test(low) ||
-      /<handler\b/.test(low) ||
-      /<feimage\b/.test(low) ||
-      /\bon[a-z0-9_-]+\s*=/.test(low) ||
-      /javascript\s*:/.test(low) ||
-      /vbscript\s*:/.test(low) ||
-      /data\s*:\s*text\/html/.test(low) ||
-      /(?:xlink:)?href\s*=\s*["']?\s*(?:https?:|\/\/|data:)/i.test(low)
+      /javascript:/.test(compactDecoded) ||
+      /vbscript:/.test(compactDecoded) ||
+      /data:text\/html/.test(compactDecoded)
     ) {
       return false;
     }
@@ -315,12 +370,44 @@
     return trimmed.startsWith("#") && trimmed.length > 1 && !/[\u0000-\u0020\u007F"'<>]/.test(trimmed);
   }
 
+  const RESERVED_GLOBAL_NAMES = new Set([
+    "__proto__", "constructor", "prototype",
+    "window", "document", "location", "top", "parent", "self", "frames",
+    "nyxToast", "NyxenStorage", "NyxenSanitizer", "NyxenEpub", "NyxenEpubZip",
+    "NyxenSwUpdateController", "__NYXEN_SW_UPDATE__"
+  ]);
+
+  let cachedHostUiIds = null;
+  function getReservedUiIdSet(extraReservedIds = null) {
+    const out = new Set(RESERVED_GLOBAL_NAMES);
+    if (!cachedHostUiIds && globalScope.document && typeof globalScope.document.querySelectorAll === "function") {
+      const collected = new Set();
+      const readerEl = globalScope.document.getElementById("readerContent");
+      globalScope.document.querySelectorAll("[id]").forEach(node => {
+        if ((!readerEl || !readerEl.contains(node)) && node.id) {
+          collected.add(node.id);
+        }
+      });
+      if (collected.size > 0) cachedHostUiIds = collected;
+    }
+    if (cachedHostUiIds) {
+      cachedHostUiIds.forEach(id => out.add(id));
+    }
+    if (extraReservedIds && typeof extraReservedIds[Symbol.iterator] === "function") {
+      for (const id of extraReservedIds) {
+        if (typeof id === "string" && id) out.add(id);
+      }
+    }
+    return out;
+  }
+
   function sanitizeEpubDom(rootNode, options = {}) {
     if (!rootNode || typeof rootNode.querySelectorAll !== "function") {
       return { blockedExternalCount: 0 };
     }
     const allowExternal = Boolean(options && options.allowExternal);
     const lang = (options && options.lang) || "es";
+    const reservedIds = getReservedUiIdSet(options && options.reservedIds);
     let blockedExternalCount = 0;
     let blockedNonImgExternalCount = 0;
 
@@ -343,6 +430,22 @@
 
         if (n.startsWith("on") || DANGEROUS_ATTR_NAMES.has(n)) {
           el.removeAttribute(rawName);
+          continue;
+        }
+
+        if (n === "id") {
+          const cleanId = stripControlAndTrim(rawVal);
+          if (!cleanId || reservedIds.has(cleanId)) {
+            el.removeAttribute(rawName);
+          }
+          continue;
+        }
+
+        if (n === "name") {
+          const cleanName = stripControlAndTrim(rawVal);
+          if (tag !== "A" || !cleanName || reservedIds.has(cleanName) || !/^[A-Za-z0-9_.:-]+$/.test(cleanName)) {
+            el.removeAttribute(rawName);
+          }
           continue;
         }
 
@@ -481,12 +584,14 @@
   globalScope.NyxenSanitizer = {
     isExternalMediaUrl,
     isSafeHttpUrl,
+    isSafeHttpsUrl,
     isDangerousProtocol,
     isSafeDataImageUrl,
     isSafeDataMediaUrl,
     normalizeAssetMimeType,
     sanitizeCoverUrl,
     sanitizeCssColor,
+    sanitizeFontName,
     sanitizeInlineStyleUrls,
     sanitizeEpubDom,
     parseUntrustedHtml,

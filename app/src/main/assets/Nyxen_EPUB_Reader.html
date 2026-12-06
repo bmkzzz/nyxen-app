@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
   <title>Nyxen - EPUB Reader</title>
   <meta name="theme-color" content="#121212" id="nyxenThemeColorMeta">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: blob: https://fonts.gstatic.com; img-src 'self' data: blob: https: http:; media-src 'self' data: blob: https:; connect-src 'self' https://api.dictionaryapi.dev https://en.wiktionary.org https://es.wiktionary.org https://raw.githubusercontent.com; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'none';">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -5262,7 +5263,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         dictLangAuto: "Auto",
         dictLoading: "Buscando definición...",
         dictNotFound: "No se encontró una definición exacta.",
-        offlineDictLabel: "Diccionario Offline"
+        offlineDictLabel: "Diccionario Offline",
+        externalLinkTitle: "Enlace externo",
+        externalLinkDesc: "Este libro enlaza a una dirección externa. Revisa la URL antes de copiarla o abrirla fuera de Nyxen.",
+        copyLinkBtn: "Copiar enlace",
+        openLinkBtn: "Abrir enlace"
       },
       en: {
         library: "Library",
@@ -5517,7 +5522,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         dictLangAuto: "Auto",
         dictLoading: "Looking up definition...",
         dictNotFound: "No exact definition found.",
-        offlineDictLabel: "Offline Dictionary"
+        offlineDictLabel: "Offline Dictionary",
+        externalLinkTitle: "External link",
+        externalLinkDesc: "This book links to an external address. Inspect the URL before copying or opening it outside Nyxen.",
+        copyLinkBtn: "Copy link",
+        openLinkBtn: "Open link"
       }
     };
 
@@ -6502,10 +6511,13 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
     const isExternalMediaUrl = window.NyxenSanitizer.isExternalMediaUrl;
     const isSafeHttpUrl = window.NyxenSanitizer.isSafeHttpUrl;
+    const isSafeHttpsUrl = window.NyxenSanitizer.isSafeHttpsUrl;
+    const isDangerousProtocol = window.NyxenSanitizer.isDangerousProtocol;
     const isSafeDataImageUrl = window.NyxenSanitizer.isSafeDataImageUrl;
     const normalizeAssetMimeType = window.NyxenSanitizer.normalizeAssetMimeType;
     const sanitizeCoverUrl = window.NyxenSanitizer.sanitizeCoverUrl;
     const sanitizeCssColor = window.NyxenSanitizer.sanitizeCssColor;
+    const sanitizeFontName = window.NyxenSanitizer.sanitizeFontName;
     const sanitizeInlineStyleUrls = window.NyxenSanitizer.sanitizeInlineStyleUrls;
     const sanitizeEpubDom = window.NyxenSanitizer.sanitizeEpubDom;
     const parseUntrustedHtml = window.NyxenSanitizer.parseUntrustedHtml;
@@ -6614,6 +6626,116 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       { name: "Inter", val: "'Inter', sans-serif" },
       { name: "Plus Jakarta Sans", val: "'Plus Jakarta Sans', sans-serif" }
     ];
+
+    function sanitizeFontFamilyValue(rawFont, fallback) {
+      if (typeof rawFont !== "string") return fallback;
+      const trimmed = rawFont.trim();
+      if (!trimmed) return fallback;
+      const baseMatch = baseFontsList.find(f => f.val === trimmed);
+      if (baseMatch) return baseMatch.val;
+      if (trimmed === "'Inter', -apple-system, BlinkMacSystemFont, sans-serif") return trimmed;
+      const m = trimmed.match(/^'([^']+)'\s*,\s*(sans-serif|serif|monospace)$/i);
+      if (m) {
+        const cleanName = sanitizeFontName(m[1]);
+        if (cleanName) return `'${cleanName}', ${m[2].toLowerCase()}`;
+      }
+      return fallback;
+    }
+
+    function clampFiniteNumber(val, min, max, fallback) {
+      return typeof val === "number" && Number.isFinite(val) ? Math.min(max, Math.max(min, val)) : fallback;
+    }
+
+    function sanitizeReaderConfigPatch(rawCfg) {
+      if (!rawCfg || typeof rawCfg !== "object" || Array.isArray(rawCfg)) return null;
+      const out = {};
+      if (typeof rawCfg.fontFamily === "string") {
+        let ff = sanitizeFontFamilyValue(rawCfg.fontFamily, "'Literata', serif");
+        if (ff === "'JetBrains Mono', monospace") ff = "'Literata', serif";
+        out.fontFamily = ff;
+      }
+      if (typeof rawCfg.fontSize === "number") out.fontSize = clampFiniteNumber(rawCfg.fontSize, 10, 42, readerConfig.fontSize);
+      if (typeof rawCfg.fontWeight === "number") out.fontWeight = clampFiniteNumber(rawCfg.fontWeight, 300, 700, readerConfig.fontWeight);
+      if (typeof rawCfg.textIndent === "number") out.textIndent = clampFiniteNumber(rawCfg.textIndent, 0, 4, readerConfig.textIndent);
+      if (typeof rawCfg.lineHeight === "number") out.lineHeight = clampFiniteNumber(rawCfg.lineHeight, 1.0, 3.0, readerConfig.lineHeight);
+      if (typeof rawCfg.marginSide === "number") out.marginSide = clampFiniteNumber(rawCfg.marginSide, 0, 120, readerConfig.marginSide);
+      if (typeof rawCfg.marginLeft === "number") out.marginLeft = clampFiniteNumber(rawCfg.marginLeft, 0, 120, readerConfig.marginLeft);
+      if (typeof rawCfg.marginRight === "number") out.marginRight = clampFiniteNumber(rawCfg.marginRight, 0, 120, readerConfig.marginRight);
+      if (typeof rawCfg.marginTop === "number") out.marginTop = clampFiniteNumber(rawCfg.marginTop, 0, 180, readerConfig.marginTop);
+      if (typeof rawCfg.marginBottom === "number") out.marginBottom = clampFiniteNumber(rawCfg.marginBottom, 0, 180, readerConfig.marginBottom);
+      if (typeof rawCfg.paraSpacing === "number") out.paraSpacing = clampFiniteNumber(rawCfg.paraSpacing, 0, 48, readerConfig.paraSpacing);
+      if (rawCfg.textAlign === "left" || rawCfg.textAlign === "justify") out.textAlign = rawCfg.textAlign;
+      if (typeof rawCfg.overrideAuthorStyles === "boolean") out.overrideAuthorStyles = rawCfg.overrideAuthorStyles;
+      if (rawCfg.readingMode === "scroll" || rawCfg.readingMode === "paginated") out.readingMode = rawCfg.readingMode;
+      if (typeof rawCfg.showBottomProgressBar === "boolean") out.showBottomProgressBar = rawCfg.showBottomProgressBar;
+      if (typeof rawCfg.bgColor === "string") out.bgColor = sanitizeCssColor(rawCfg.bgColor, readerConfig.bgColor);
+      if (typeof rawCfg.textColor === "string") out.textColor = sanitizeCssColor(rawCfg.textColor, readerConfig.textColor);
+      if (typeof rawCfg.accentColor === "string") out.accentColor = sanitizeCssColor(rawCfg.accentColor, readerConfig.accentColor);
+      return out;
+    }
+
+    function sanitizeAppConfigPatch(rawCfg) {
+      if (!rawCfg || typeof rawCfg !== "object" || Array.isArray(rawCfg)) return null;
+      const out = {};
+      if (typeof rawCfg.fontFamily === "string") {
+        let ff = sanitizeFontFamilyValue(rawCfg.fontFamily, "'Inter', -apple-system, BlinkMacSystemFont, sans-serif");
+        if (ff === "'JetBrains Mono', monospace") ff = "'Inter', -apple-system, BlinkMacSystemFont, sans-serif";
+        out.fontFamily = ff;
+      }
+      if (typeof rawCfg.bg === "string") out.bg = sanitizeCssColor(rawCfg.bg, appConfig.bg);
+      if (typeof rawCfg.surface === "string") out.surface = sanitizeCssColor(rawCfg.surface, appConfig.surface);
+      if (typeof rawCfg.accent === "string") out.accent = sanitizeCssColor(rawCfg.accent, appConfig.accent);
+      if (typeof rawCfg.text === "string") out.text = sanitizeCssColor(rawCfg.text, appConfig.text);
+      return out;
+    }
+
+    function sanitizeReaderThemeObject(rawTheme) {
+      if (!rawTheme || typeof rawTheme !== "object" || Array.isArray(rawTheme)) return null;
+      const id = typeof rawTheme.id === "string" ? rawTheme.id.trim().slice(0, 64) : "";
+      if (!id || id === "__proto__" || id === "constructor" || id === "prototype") return null;
+      const name = typeof rawTheme.name === "string" ? rawTheme.name.trim().slice(0, 64) : "Theme";
+      return {
+        id,
+        name: name || "Theme",
+        bg: sanitizeCssColor(rawTheme.bg, "#121212"),
+        text: sanitizeCssColor(rawTheme.text, "#c8c8c8"),
+        accent: sanitizeCssColor(rawTheme.accent, "#9d4edd")
+      };
+    }
+
+    function sanitizeHighlightRecord(rawHl) {
+      if (!rawHl || typeof rawHl !== "object" || Array.isArray(rawHl)) return null;
+      const id = typeof rawHl.id === "string" ? rawHl.id.trim().slice(0, 96) : "";
+      if (!id || id === "__proto__" || id === "constructor" || id === "prototype") return null;
+      const safeHl = {
+        id,
+        chapterIndex: clampFiniteNumber(rawHl.chapterIndex, 0, 100000, 0),
+        chapterTitle: typeof rawHl.chapterTitle === "string" ? rawHl.chapterTitle.slice(0, 240) : "",
+        text: typeof rawHl.text === "string" ? rawHl.text : "",
+        note: typeof rawHl.note === "string" ? rawHl.note : "",
+        color: sanitizeCssColor(rawHl.color, "#A3CEF1"),
+        style: rawHl.style === "underline" ? "underline" : "rounded",
+        createdAt: typeof rawHl.createdAt === "number" && Number.isFinite(rawHl.createdAt) ? rawHl.createdAt : Date.now()
+      };
+      if (typeof rawHl.startOffset === "number" && Number.isFinite(rawHl.startOffset)) safeHl.startOffset = Math.max(0, rawHl.startOffset);
+      if (typeof rawHl.endOffset === "number" && Number.isFinite(rawHl.endOffset)) safeHl.endOffset = Math.max(0, rawHl.endOffset);
+      if (typeof rawHl.prefix === "string") safeHl.prefix = rawHl.prefix.slice(0, 120);
+      if (typeof rawHl.suffix === "string") safeHl.suffix = rawHl.suffix.slice(0, 120);
+      return safeHl;
+    }
+
+    function isValidBackupId(rawId) {
+      return (
+        typeof rawId === "string" &&
+        rawId.length > 0 &&
+        rawId.length <= 128 &&
+        rawId !== "__proto__" &&
+        rawId !== "constructor" &&
+        rawId !== "prototype" &&
+        !rawId.includes("..") &&
+        !/[\u0000-\u001F\u007F]/.test(rawId)
+      );
+    }
 
     let readerControlsVisible = true;
     let currentNavView = "library";
@@ -7584,9 +7706,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       const overlay = document.getElementById("loadingOverlay");
       const loadingTextEl = document.getElementById("loadingText");
       try {
+        if (file.size > 150 * 1024 * 1024) {
+          throw new Error("Backup file exceeds safety limit");
+        }
         const rawText = await file.text();
         const data = JSON.parse(rawText);
-        if (!data || typeof data !== "object" || !Array.isArray(data.booksMeta)) {
+        if (!data || typeof data !== "object" || Array.isArray(data) || !Array.isArray(data.booksMeta)) {
           throw new Error("Invalid backup format");
         }
         if (data.themes !== undefined && !Array.isArray(data.themes)) throw new Error("Invalid themes");
@@ -7603,8 +7728,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         }
 
         if (Array.isArray(data.themes)) {
-          for (const th of data.themes) {
-            if (th && typeof th === "object" && th.id) {
+          for (const rawTh of data.themes) {
+            const th = sanitizeReaderThemeObject(rawTh);
+            if (th) {
               await dbSave("themes", th);
               deletedDefaultThemeIds = deletedDefaultThemeIds.filter(id => id !== th.id);
               const tIdx = allThemes.findIndex(t => t.id === th.id);
@@ -7618,9 +7744,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         if (Array.isArray(data.swatches)) {
           for (const sw of data.swatches) {
             if (sw && typeof sw === "object" && typeof sw.color === "string" && /^#[0-9A-Fa-f]{6}$/i.test(sw.color)) {
-              await dbSave("swatches", sw);
-              if (!savedSwatches.some(c => c.toUpperCase() === sw.color.toUpperCase())) {
-                savedSwatches.push(sw.color.toUpperCase());
+              const normColor = sw.color.toUpperCase();
+              await dbSave("swatches", { color: normColor });
+              if (!savedSwatches.some(c => c.toUpperCase() === normColor)) {
+                savedSwatches.push(normColor);
               }
             }
           }
@@ -7630,13 +7757,16 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           const restoredFonts = [];
           for (const cf of data.customFonts) {
             if (!cf || typeof cf.name !== "string" || typeof cf.data !== "string") continue;
+            const safeFontName = sanitizeFontName(cf.name);
+            if (!safeFontName || cf.data.length > 35 * 1024 * 1024) continue;
             try {
               const bytes = base64ToUint8Array(cf.data);
-              const rec = { name: cf.name, buffer: bytes.buffer };
+              if (!bytes || bytes.byteLength === 0 || bytes.byteLength > 25 * 1024 * 1024) continue;
+              const rec = { name: safeFontName, buffer: bytes.buffer };
               const ok = await dbSave("customFonts", rec);
               if (ok) restoredFonts.push(rec);
             } catch (fontErr) {
-              console.warn("Error restoring custom font:", cf.name, fontErr);
+              console.warn("Error restoring custom font:", safeFontName, fontErr);
             }
           }
           if (restoredFonts.length > 0 && typeof loadCustomFonts === "function") {
@@ -7647,25 +7777,49 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         }
 
         if (Array.isArray(data.settings)) {
+          const blockedKeys = new Set([
+            "seededSample", "openLastBookV2", "lastOpenedBookId", "pendingAssetCleanups",
+            "__proto__", "constructor", "prototype"
+          ]);
           for (const s of data.settings) {
-            if (!s || typeof s.key !== "string" || s.key === "seededSample" || s.key === "openLastBookV2" || s.key === "lastOpenedBookId" || s.key === "pendingAssetCleanups") continue;
-            await dbSave("settings", s);
-            if (s.key === "language" && (s.val === "es" || s.val === "en")) applyLanguage(s.val);
-            if (s.key === "readerConfig" && s.val && typeof s.val === "object") {
-              Object.assign(readerConfig, s.val);
-              if (s.val.marginLeft === undefined && typeof s.val.marginSide === "number") readerConfig.marginLeft = s.val.marginSide;
-              if (s.val.marginRight === undefined && typeof s.val.marginSide === "number") readerConfig.marginRight = s.val.marginSide;
+            if (!s || typeof s.key !== "string" || blockedKeys.has(s.key)) continue;
+            if (s.key === "language") {
+              if (s.val !== "es" && s.val !== "en") continue;
+              await dbSave("settings", { key: "language", val: s.val });
+              applyLanguage(s.val);
+              continue;
+            }
+            if (s.key === "readerConfig") {
+              const cleanReaderPatch = sanitizeReaderConfigPatch(s.val);
+              if (!cleanReaderPatch) continue;
+              Object.assign(readerConfig, cleanReaderPatch);
+              if (s.val.marginLeft === undefined && typeof s.val.marginSide === "number") {
+                readerConfig.marginLeft = clampFiniteNumber(s.val.marginSide, 0, 120, readerConfig.marginLeft);
+              }
+              if (s.val.marginRight === undefined && typeof s.val.marginSide === "number") {
+                readerConfig.marginRight = clampFiniteNumber(s.val.marginSide, 0, 120, readerConfig.marginRight);
+              }
               if (typeof normalizeReaderMargins === "function") normalizeReaderMargins();
-              if (readerConfig.fontFamily === "'JetBrains Mono', monospace") readerConfig.fontFamily = "'Literata', serif";
+              await dbSave("settings", { key: "readerConfig", val: readerConfig });
+              continue;
             }
-            if (s.key === "appConfig" && s.val && typeof s.val === "object") {
-              Object.assign(appConfig, s.val);
-              if (appConfig.fontFamily === "'JetBrains Mono', monospace") appConfig.fontFamily = "'Inter', -apple-system, BlinkMacSystemFont, sans-serif";
+            if (s.key === "appConfig") {
+              const cleanAppPatch = sanitizeAppConfigPatch(s.val);
+              if (!cleanAppPatch) continue;
+              Object.assign(appConfig, cleanAppPatch);
+              await dbSave("settings", { key: "appConfig", val: appConfig });
+              continue;
             }
-            if (s.key === "activeTheme" && s.val) applyThemeToReader(s.val);
+            if (s.key === "activeTheme") {
+              const cleanTheme = sanitizeReaderThemeObject(s.val);
+              if (cleanTheme) applyThemeToReader(cleanTheme);
+              continue;
+            }
             if (s.key === "highlightColors" && Array.isArray(s.val) && s.val.length > 0) {
               highlightColors = s.val.filter(c => typeof c === "string" && /^#[0-9A-Fa-f]{6}$/i.test(c));
               if (highlightColors.length === 0) highlightColors = [...DEFAULT_HIGHLIGHT_COLORS];
+              await dbSave("settings", { key: "highlightColors", val: highlightColors });
+              continue;
             }
             if (s.key === "pickerSwatches" && Array.isArray(s.val)) {
               const cleaned = s.val
@@ -7674,11 +7828,30 @@ https://github.com/nodeca/pako/blob/main/LICENSE
               const isUntouchedLegacy = cleaned.length === LEGACY_DEFAULT_PICKER_SWATCHES.length &&
                 cleaned.every((c, i) => c === LEGACY_DEFAULT_PICKER_SWATCHES[i]);
               savedSwatches = isUntouchedLegacy ? [] : cleaned;
+              await dbSave("settings", { key: "pickerSwatches", val: savedSwatches });
+              continue;
             }
             if (s.key === "libraryPrefs" && s.val && typeof s.val === "object") {
-              if (s.val.viewMode) libViewMode = s.val.viewMode;
-              if (s.val.sortBy) libSortBy = s.val.sortBy;
+              if (s.val.viewMode === "grid" || s.val.viewMode === "list") libViewMode = s.val.viewMode;
+              if (["recent", "added", "progress", "titleAsc", "titleDesc"].includes(s.val.sortBy)) libSortBy = s.val.sortBy;
               updateLibViewMenuUI();
+              await dbSave("settings", { key: "libraryPrefs", val: { viewMode: libViewMode, sortBy: libSortBy } });
+              continue;
+            }
+            if (s.key === "readingWpm" && typeof s.val === "number" && Number.isFinite(s.val)) {
+              readingWpm = clampFiniteNumber(s.val, 120, 420, readingWpm);
+              await dbSave("settings", { key: "readingWpm", val: readingWpm });
+              continue;
+            }
+            if (s.key === "dictLangPref" && (s.val === "auto" || s.val === "en" || s.val === "es")) {
+              dictLangPref = s.val;
+              await dbSave("settings", { key: "dictLangPref", val: dictLangPref });
+              continue;
+            }
+            if (s.key === "deletedDefaultThemeIds" && Array.isArray(s.val)) {
+              const cleanIds = s.val.filter(v => typeof v === "string" && v.length > 0 && v.length <= 64);
+              deletedDefaultThemeIds = cleanIds;
+              await dbSave("settings", { key: "deletedDefaultThemeIds", val: cleanIds });
             }
           }
           renderDirectHighlightSwatches();
@@ -7694,7 +7867,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         if (hasFullBooks) {
           for (let i = 0; i < data.booksFull.length; i++) {
             const fb = data.booksFull[i];
-            if (!fb || !fb.id || !Array.isArray(fb.chapters)) continue;
+            if (!fb || !isValidBackupId(fb.id) || !Array.isArray(fb.chapters)) continue;
             if (loadingTextEl && data.booksFull.length > 1) {
               loadingTextEl.textContent = currentLang === "es"
                 ? `Restaurando libro ${i + 1} de ${data.booksFull.length}...`
@@ -7703,10 +7876,16 @@ https://github.com/nodeca/pako/blob/main/LICENSE
             const existing = currentBooks.find(b => b.id === fb.id);
             const mergedHighlightsMap = new Map();
             if (existing && Array.isArray(existing.highlights)) {
-              existing.highlights.forEach(h => { if (h && h.id) mergedHighlightsMap.set(h.id, h); });
+              existing.highlights.forEach(h => {
+                const safeH = sanitizeHighlightRecord(h);
+                if (safeH) mergedHighlightsMap.set(safeH.id, safeH);
+              });
             }
             if (Array.isArray(fb.highlights)) {
-              fb.highlights.forEach(h => { if (h && h.id) mergedHighlightsMap.set(h.id, h); });
+              fb.highlights.forEach(h => {
+                const safeH = sanitizeHighlightRecord(h);
+                if (safeH) mergedHighlightsMap.set(safeH.id, safeH);
+              });
             }
             const mergedFavs = Array.from(new Set([
               ...(existing && Array.isArray(existing.favoriteChapters) ? existing.favoriteChapters : []),
@@ -7716,10 +7895,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
             const sanitizedCover = typeof fb.cover === "string" ? sanitizeCoverUrl(fb.cover) : "";
             const allowBookExternal = Boolean(fb.allowExternalResources || (existing && existing.allowExternalResources));
             const sanitizedChapters = fb.chapters.map((ch, chIdx) => {
-              if (!ch || typeof ch !== "object") return ch;
+              if (!ch || typeof ch !== "object") return { index: chIdx, title: "", href: "", html: "", isFavorite: false };
               return {
-                ...ch,
-                index: typeof ch.index === "number" ? ch.index : chIdx,
+                index: typeof ch.index === "number" && Number.isFinite(ch.index) ? ch.index : chIdx,
                 title: typeof ch.title === "string" ? ch.title : "",
                 href: typeof ch.href === "string" ? ch.href : "",
                 html: typeof ch.html === "string"
@@ -7728,31 +7906,28 @@ https://github.com/nodeca/pako/blob/main/LICENSE
                 isFavorite: Boolean(ch.isFavorite)
               };
             });
-            const sanitizedHighlights = Array.from(mergedHighlightsMap.values()).map(h => {
-              if (!h || typeof h !== "object") return h;
-              return { ...h, color: sanitizeCssColor(h.color, "#A3CEF1") };
-            }).sort(compareHighlightsByPosition);
+            const sanitizedHighlights = Array.from(mergedHighlightsMap.values()).sort(compareHighlightsByPosition);
 
             const bookRecord = {
               id: fb.id,
-              title: fb.title || "Untitled",
-              author: fb.author || "",
-              language: fb.language || "",
-              description: fb.description || "",
+              title: typeof fb.title === "string" && fb.title ? fb.title : "Untitled",
+              author: typeof fb.author === "string" ? fb.author : "",
+              language: typeof fb.language === "string" ? fb.language : "",
+              description: typeof fb.description === "string" ? fb.description : "",
               tags: Array.isArray(fb.tags) ? normalizeBookTags(fb.tags) : [],
               cover: sanitizedCover,
-              totalChapters: typeof fb.totalChapters === "number" ? fb.totalChapters : sanitizedChapters.length,
-              currentChapter: typeof fb.currentChapter === "number" ? fb.currentChapter : (existing ? existing.currentChapter || 0 : 0),
-              chapterScrollRatio: typeof fb.chapterScrollRatio === "number" ? fb.chapterScrollRatio : (existing ? existing.chapterScrollRatio || 0 : 0),
-              chapterAnchor: fb.chapterAnchor && typeof fb.chapterAnchor === "object" ? fb.chapterAnchor : (existing ? existing.chapterAnchor || null : null),
+              totalChapters: typeof fb.totalChapters === "number" && Number.isFinite(fb.totalChapters) ? fb.totalChapters : sanitizedChapters.length,
+              currentChapter: typeof fb.currentChapter === "number" && Number.isFinite(fb.currentChapter) ? Math.max(0, fb.currentChapter) : (existing ? existing.currentChapter || 0 : 0),
+              chapterScrollRatio: typeof fb.chapterScrollRatio === "number" && Number.isFinite(fb.chapterScrollRatio) ? Math.min(1, Math.max(0, fb.chapterScrollRatio)) : (existing ? existing.chapterScrollRatio || 0 : 0),
+              chapterAnchor: fb.chapterAnchor && typeof fb.chapterAnchor === "object" && !Array.isArray(fb.chapterAnchor) ? fb.chapterAnchor : (existing ? existing.chapterAnchor || null : null),
               hasStartedReading: Boolean(fb.hasStartedReading || (existing && existing.hasStartedReading)),
               allowExternalResources: allowBookExternal,
-              status: fb.status || (existing ? existing.status : "Leyendo") || "Leyendo",
-              addedAt: fb.addedAt || (existing ? existing.addedAt : Date.now()),
-              lastOpenedAt: Math.max(fb.lastOpenedAt || 0, existing ? existing.lastOpenedAt || 0 : 0),
+              status: typeof fb.status === "string" && fb.status ? fb.status : ((existing ? existing.status : "Leyendo") || "Leyendo"),
+              addedAt: typeof fb.addedAt === "number" && Number.isFinite(fb.addedAt) ? fb.addedAt : (existing ? existing.addedAt : Date.now()),
+              lastOpenedAt: Math.max(typeof fb.lastOpenedAt === "number" && Number.isFinite(fb.lastOpenedAt) ? fb.lastOpenedAt : 0, existing ? existing.lastOpenedAt || 0 : 0),
               rating: typeof fb.rating === "number" && fb.rating > 0 ? Math.min(5, Math.max(0.5, Math.round(fb.rating * 2) / 2)) : (existing ? existing.rating || 0 : 0),
               review: typeof fb.review === "string" ? fb.review : (existing ? existing.review || "" : ""),
-              reviewedAt: typeof fb.reviewedAt === "number" ? fb.reviewedAt : (existing ? existing.reviewedAt || 0 : 0),
+              reviewedAt: typeof fb.reviewedAt === "number" && Number.isFinite(fb.reviewedAt) ? fb.reviewedAt : (existing ? existing.reviewedAt || 0 : 0),
               highlights: sanitizedHighlights,
               chapterWordCounts: Array.isArray(fb.chapterWordCounts) ? fb.chapterWordCounts : undefined,
               favoriteChapters: mergedFavs,
@@ -7764,9 +7939,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
             const assetBlobs = [];
             if (Array.isArray(fb.assets)) {
+              const expectedAssetPrefix = `${fb.id}::`;
               for (let aIdx = 0; aIdx < fb.assets.length; aIdx++) {
                 const ast = fb.assets[aIdx];
-                if (!ast || !ast.assetKey || typeof ast.data !== "string") continue;
+                if (!ast || typeof ast.assetKey !== "string" || typeof ast.data !== "string") continue;
+                if (!ast.assetKey.startsWith(expectedAssetPrefix) || ast.assetKey.includes("..")) continue;
                 try {
                   const bytes = base64ToUint8Array(ast.data);
                   assetBlobs.push({
@@ -7794,39 +7971,45 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
         for (const bm of data.booksMeta) {
           if (!bm || typeof bm !== "object") continue;
-          const target = currentBooks.find(b => b.id === bm.id || normKey(b.title, b.author) === normKey(bm.title, bm.author));
+          const target = currentBooks.find(b => (isValidBackupId(bm.id) && b.id === bm.id) || normKey(b.title, b.author) === normKey(bm.title, bm.author));
           if (target) {
-            target.status = bm.status || target.status;
+            target.status = typeof bm.status === "string" && bm.status ? bm.status : target.status;
             if (Array.isArray(bm.groups)) {
               setBookCollections(target, bm.groups);
             } else if (bm.group !== undefined) {
               setBookCollections(target, bm.group ? [bm.group] : []);
             }
             if (Array.isArray(bm.tags)) target.tags = normalizeBookTags(bm.tags);
-            target.currentChapter = typeof bm.currentChapter === "number" ? bm.currentChapter : target.currentChapter;
-            target.chapterScrollRatio = typeof bm.chapterScrollRatio === "number" ? bm.chapterScrollRatio : target.chapterScrollRatio;
-            if (bm.chapterAnchor && typeof bm.chapterAnchor === "object") {
+            target.currentChapter = typeof bm.currentChapter === "number" && Number.isFinite(bm.currentChapter) ? Math.max(0, bm.currentChapter) : target.currentChapter;
+            target.chapterScrollRatio = typeof bm.chapterScrollRatio === "number" && Number.isFinite(bm.chapterScrollRatio) ? Math.min(1, Math.max(0, bm.chapterScrollRatio)) : target.chapterScrollRatio;
+            if (bm.chapterAnchor && typeof bm.chapterAnchor === "object" && !Array.isArray(bm.chapterAnchor)) {
               target.chapterAnchor = bm.chapterAnchor;
             }
             target.hasStartedReading = Boolean(bm.hasStartedReading || target.hasStartedReading);
             if (typeof bm.allowExternalResources === "boolean") {
               target.allowExternalResources = Boolean(bm.allowExternalResources || target.allowExternalResources);
             }
-            target.lastOpenedAt = Math.max(target.lastOpenedAt || 0, bm.lastOpenedAt || 0);
+            target.lastOpenedAt = Math.max(target.lastOpenedAt || 0, typeof bm.lastOpenedAt === "number" && Number.isFinite(bm.lastOpenedAt) ? bm.lastOpenedAt : 0);
             if (typeof bm.rating === "number" && bm.rating > 0) {
               target.rating = Math.min(5, Math.max(0.5, Math.round(bm.rating * 2) / 2));
             }
             if (typeof bm.review === "string" && bm.review.trim() && (!target.review || (bm.reviewedAt || 0) >= (target.reviewedAt || 0))) {
               target.review = bm.review.trim();
-              target.reviewedAt = bm.reviewedAt || target.reviewedAt || Date.now();
+              target.reviewedAt = typeof bm.reviewedAt === "number" && Number.isFinite(bm.reviewedAt) ? bm.reviewedAt : (target.reviewedAt || Date.now());
             }
 
-            // Fusionar resaltados y notas sin duplicar IDs
+            // Fusionar resaltados y notas sin duplicar IDs (sanitizados)
             const existingHls = Array.isArray(target.highlights) ? target.highlights : [];
             const incomingHls = Array.isArray(bm.highlights) ? bm.highlights : [];
             const hlMap = new Map();
-            existingHls.forEach(h => { if (h && h.id) hlMap.set(h.id, h); });
-            incomingHls.forEach(h => { if (h && h.id) hlMap.set(h.id, h); });
+            existingHls.forEach(h => {
+              const safeH = sanitizeHighlightRecord(h);
+              if (safeH) hlMap.set(safeH.id, safeH);
+            });
+            incomingHls.forEach(h => {
+              const safeH = sanitizeHighlightRecord(h);
+              if (safeH) hlMap.set(safeH.id, safeH);
+            });
             target.highlights = Array.from(hlMap.values()).sort(compareHighlightsByPosition);
 
             const favSet = new Set([
@@ -15093,6 +15276,58 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       });
     }
 
+    let activeExternalLinkUrl = "";
+
+    function closeExternalLinkModal() {
+      activeExternalLinkUrl = "";
+      document.getElementById("externalLinkModal")?.classList.add("hidden");
+      syncLocalNavState(true);
+    }
+
+    function openExternalLinkModal(rawHref) {
+      const cleaned = String(rawHref || "").trim();
+      const normalized = cleaned.startsWith("//") ? ("https:" + cleaned) : cleaned;
+      if (!isSafeHttpUrl(normalized)) return false;
+      activeExternalLinkUrl = normalized;
+      const previewEl = document.getElementById("externalLinkUrlPreview");
+      const openAnchor = document.getElementById("externalLinkOpenAnchor");
+      if (previewEl) previewEl.textContent = normalized;
+      if (openAnchor) {
+        openAnchor.setAttribute("href", normalized);
+        openAnchor.setAttribute("rel", "noopener noreferrer");
+      }
+      document.getElementById("externalLinkModal")?.classList.remove("hidden");
+      syncLocalNavState(true);
+      return true;
+    }
+
+    safeOn("btnCloseExternalLink", "click", closeExternalLinkModal);
+    safeOn("btnDismissExternalLink", "click", closeExternalLinkModal);
+    safeOn("externalLinkModal", "click", (e) => {
+      if (e.target && e.target.id === "externalLinkModal") closeExternalLinkModal();
+    });
+    safeOn("externalLinkOpenAnchor", "click", () => {
+      setTimeout(closeExternalLinkModal, 120);
+    });
+    safeOn("btnCopyExternalLink", "click", async () => {
+      if (!activeExternalLinkUrl) return;
+      try {
+        await navigator.clipboard.writeText(activeExternalLinkUrl);
+        showToast(currentLang === "es" ? "Enlace copiado" : "Link copied");
+      } catch (err) {
+        const ta = document.createElement("textarea");
+        ta.value = activeExternalLinkUrl;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand("copy"); } catch (e) {}
+        document.body.removeChild(ta);
+        showToast(currentLang === "es" ? "Enlace copiado" : "Link copied");
+      }
+    });
+
     const readerContentEl = document.getElementById("readerContent");
     if (readerContentEl) {
       readerContentEl.addEventListener("click", async (e) => {
@@ -15110,23 +15345,36 @@ https://github.com/nodeca/pako/blob/main/LICENSE
           }
         }
 
-        // Interceptar enlaces internos entre capítulos (<a href="..."> / SVG xlink:href) para evitar salir de la app o errores 404
-        const anyAnchor = e.target.closest("a[href], a");
+        // Interceptar enlaces internos entre capítulos y enlaces externos confirmados por el usuario
+        const anyAnchor = e.target.closest("a[href], a[xlink\\:href], a");
         if (anyAnchor && (anyAnchor.hasAttribute("href") || anyAnchor.hasAttribute("xlink:href"))) {
           e.preventDefault();
           const rawHref = (anyAnchor.getAttribute("href") || anyAnchor.getAttribute("xlink:href") || "").trim();
-          if (rawHref && !rawHref.startsWith("http") && !rawHref.startsWith("mailto:") && currentBook && Array.isArray(currentBook.chapters)) {
-            const cleanTarget = rawHref.split("#")[0].split("?")[0].split("/").pop()?.toLowerCase();
-            if (cleanTarget) {
-              const foundIdx = currentBook.chapters.findIndex(ch => {
-                const chHref = String(ch.href || "").split("/").pop()?.toLowerCase();
-                return chHref && chHref === cleanTarget;
-              });
-              if (foundIdx !== -1 && foundIdx !== currentBook.currentChapter) {
-                await navigateToReaderChapter(foundIdx, { resetScroll: true });
-                return;
+          if (rawHref && !isDangerousProtocol(rawHref)) {
+            if (isExternalMediaUrl(rawHref) || /^https?:\/\//i.test(rawHref) || rawHref.startsWith("//")) {
+              if (openExternalLinkModal(rawHref)) {
+                e.stopPropagation();
+              } else {
+                showToast(currentLang === "es" ? "Enlace no seguro bloqueado" : "Unsafe link blocked");
+              }
+              return;
+            }
+            if (!rawHref.toLowerCase().startsWith("mailto:") && currentBook && Array.isArray(currentBook.chapters)) {
+              const cleanTarget = rawHref.split("#")[0].split("?")[0].split("/").pop()?.toLowerCase();
+              if (cleanTarget) {
+                const foundIdx = currentBook.chapters.findIndex(ch => {
+                  const chHref = String(ch.href || "").split("/").pop()?.toLowerCase();
+                  return chHref && chHref === cleanTarget;
+                });
+                if (foundIdx !== -1 && foundIdx !== currentBook.currentChapter) {
+                  await navigateToReaderChapter(foundIdx, { resetScroll: true });
+                  return;
+                }
               }
             }
+          } else if (rawHref) {
+            showToast(currentLang === "es" ? "Enlace no seguro bloqueado" : "Unsafe link blocked");
+            return;
           }
         }
 
@@ -16205,13 +16453,15 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         return;
       }
 
-      dictActiveAudioUrl = entry.audioUrl || "";
+      dictActiveAudioUrl = isSafeHttpsUrl(entry.audioUrl) ? String(entry.audioUrl).trim() : "";
       dictActiveResolvedLang = entry.lang || resolvedLang;
       if (speakBtn) {
         if (dictActiveAudioUrl || ("speechSynthesis" in window)) speakBtn.classList.remove("hidden");
         else speakBtn.classList.add("hidden");
       }
-      if (fullDefLink) fullDefLink.href = entry.sourceUrl || googleUrl;
+      if (fullDefLink) {
+        fullDefLink.href = isSafeHttpsUrl(entry.sourceUrl) ? String(entry.sourceUrl).trim() : googleUrl;
+      }
 
       dictActiveSlides = buildDictionarySlides(entry, dictActiveResolvedLang);
       dictActiveSlideIdx = 0;
@@ -18343,11 +18593,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
     function applyThemeToReader(th, { persist = true } = {}) {
       if (isSwCommitLocked() || !th) return;
-      readerConfig.bgColor = th.bg;
-      readerConfig.textColor = th.text;
-      readerConfig.accentColor = th.accent;
+      readerConfig.bgColor = sanitizeCssColor(th.bg, readerConfig.bgColor);
+      readerConfig.textColor = sanitizeCssColor(th.text, readerConfig.textColor);
+      readerConfig.accentColor = sanitizeCssColor(th.accent, readerConfig.accentColor);
       applyReaderStyles();
-      if (persist) dbSave("settings", { key: "activeTheme", val: th });
+      if (persist) dbSave("settings", { key: "activeTheme", val: sanitizeReaderThemeObject(th) || th });
     }
 
     function renderThemeEditorQuickList() {
@@ -19080,8 +19330,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       if (!file) return;
 
       beginSwCriticalOp("custom-font");
-      const fontName = file.name.replace(/\.[^/.]+$/, "");
+      const rawFontName = file.name.replace(/\.[^/.]+$/, "");
+      const fontName = sanitizeFontName(rawFontName);
       try {
+        if (!fontName || file.size > 20 * 1024 * 1024) {
+          throw new Error("Invalid custom font");
+        }
         const arrayBuffer = await file.arrayBuffer();
         const fontFace = new FontFace(fontName, arrayBuffer);
         await fontFace.load();
@@ -19101,8 +19355,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     });
 
     async function loadCustomFonts(prefetchedFonts = null) {
-      customFonts = Array.isArray(prefetchedFonts) ? prefetchedFonts : await dbGetAll("customFonts");
-      if (!customFonts || customFonts.length === 0) return;
+      const rawFonts = Array.isArray(prefetchedFonts) ? prefetchedFonts : await dbGetAll("customFonts");
+      customFonts = (rawFonts || [])
+        .filter(f => f && typeof f.name === "string" && f.buffer)
+        .map(f => ({ ...f, name: sanitizeFontName(f.name) }))
+        .filter(f => Boolean(f.name));
+      if (customFonts.length === 0) return;
       await Promise.allSettled(customFonts.map(async (f) => {
         const fontFace = new FontFace(f.name, f.buffer);
         await fontFace.load();
@@ -19194,16 +19452,16 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         renderExistingColorList();
 
         const savedReaderCfg = findSetting("readerConfig");
-        if (savedReaderCfg) {
-          Object.assign(readerConfig, savedReaderCfg.val);
-          if (savedReaderCfg.val && savedReaderCfg.val.marginLeft === undefined && typeof savedReaderCfg.val.marginSide === "number") {
-            readerConfig.marginLeft = savedReaderCfg.val.marginSide;
+        if (savedReaderCfg && savedReaderCfg.val) {
+          const cleanReaderCfg = sanitizeReaderConfigPatch(savedReaderCfg.val);
+          if (cleanReaderCfg) Object.assign(readerConfig, cleanReaderCfg);
+          if (savedReaderCfg.val.marginLeft === undefined && typeof savedReaderCfg.val.marginSide === "number") {
+            readerConfig.marginLeft = clampFiniteNumber(savedReaderCfg.val.marginSide, 0, 120, readerConfig.marginLeft);
           }
-          if (savedReaderCfg.val && savedReaderCfg.val.marginRight === undefined && typeof savedReaderCfg.val.marginSide === "number") {
-            readerConfig.marginRight = savedReaderCfg.val.marginSide;
+          if (savedReaderCfg.val.marginRight === undefined && typeof savedReaderCfg.val.marginSide === "number") {
+            readerConfig.marginRight = clampFiniteNumber(savedReaderCfg.val.marginSide, 0, 120, readerConfig.marginRight);
           }
           if (typeof normalizeReaderMargins === "function") normalizeReaderMargins();
-          if (readerConfig.fontFamily === "'JetBrains Mono', monospace") readerConfig.fontFamily = "'Literata', serif";
         }
 
         const savedWpm = findSetting("readingWpm");
@@ -19227,19 +19485,22 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
         const savedLibPrefs = findSetting("libraryPrefs");
         if (savedLibPrefs && savedLibPrefs.val) {
-          if (savedLibPrefs.val.viewMode) libViewMode = savedLibPrefs.val.viewMode;
-          if (savedLibPrefs.val.sortBy) libSortBy = savedLibPrefs.val.sortBy;
+          if (savedLibPrefs.val.viewMode === "grid" || savedLibPrefs.val.viewMode === "list") libViewMode = savedLibPrefs.val.viewMode;
+          if (["recent", "added", "progress", "titleAsc", "titleDesc"].includes(savedLibPrefs.val.sortBy)) libSortBy = savedLibPrefs.val.sortBy;
         }
         updateLibViewMenuUI();
 
         const savedAppCfg = findSetting("appConfig");
-        if (savedAppCfg) {
-          Object.assign(appConfig, savedAppCfg.val);
-          if (appConfig.fontFamily === "'JetBrains Mono', monospace") appConfig.fontFamily = "'Inter', -apple-system, BlinkMacSystemFont, sans-serif";
+        if (savedAppCfg && savedAppCfg.val) {
+          const cleanAppCfg = sanitizeAppConfigPatch(savedAppCfg.val);
+          if (cleanAppCfg) Object.assign(appConfig, cleanAppCfg);
         }
 
         const activeTheme = findSetting("activeTheme");
-        if (activeTheme) applyThemeToReader(activeTheme.val, { persist: false });
+        if (activeTheme && activeTheme.val) {
+          const cleanActiveTheme = sanitizeReaderThemeObject(activeTheme.val);
+          if (cleanActiveTheme) applyThemeToReader(cleanActiveTheme, { persist: false });
+        }
 
         applyAppStyles({ skipLanguage: true });
         await loadCustomFonts(prefetchedFonts);
