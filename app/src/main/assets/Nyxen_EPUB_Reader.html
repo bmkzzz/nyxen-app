@@ -2330,6 +2330,19 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       will-change: transform;
     }
 
+    .nyx-side-chevron {
+      min-width: 48px;
+      min-height: 48px;
+      background: transparent !important;
+      border: 0 !important;
+      box-shadow: none !important;
+      opacity: 0.72;
+    }
+    .nyx-side-chevron:hover,
+    .nyx-side-chevron:active {
+      opacity: 1;
+    }
+
     .lib-card-item {
       content-visibility: auto;
       contain-intrinsic-size: 120px 210px;
@@ -2682,21 +2695,21 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     }
 
     .nyx-close-x {
-      width: 30px;
-      height: 30px;
+      width: 28px;
+      height: 28px;
       border-radius: 9999px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      font-size: 11px;
-      font-weight: 600;
+      font-size: 14px;
+      font-weight: 500;
       line-height: 1;
       color: var(--app-text);
-      background-color: color-mix(in srgb, var(--app-text) 7%, transparent);
-      border: 1px solid color-mix(in srgb, var(--app-text) 10%, transparent);
-      opacity: 0.78;
+      background-color: transparent;
+      border: none;
+      opacity: 0.62;
       flex-shrink: 0;
-      transition: opacity 0.15s ease, background-color 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+      transition: opacity 0.15s ease, transform 0.12s ease;
     }
     .nyx-close-x:not(.absolute) {
       position: relative;
@@ -2704,21 +2717,20 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     .nyx-close-x::before {
       content: "";
       position: absolute;
-      inset: -7px;
+      inset: -8px;
       border-radius: 9999px;
     }
     .nyx-close-x:hover {
       opacity: 1;
-      background-color: color-mix(in srgb, var(--app-text) 13%, transparent);
-      border-color: color-mix(in srgb, var(--app-text) 18%, transparent);
     }
     .nyx-close-x:active {
-      transform: scale(0.92);
+      opacity: 1;
+      transform: scale(0.9);
     }
     .nyx-close-x.nyx-close-x-sm {
-      width: 26px;
-      height: 26px;
-      font-size: 10px;
+      width: 24px;
+      height: 24px;
+      font-size: 13px;
     }
 
     /* Tarjeta de cita ultra-limpia: sin pastillas, sin recuadros ni cuadros */
@@ -3378,6 +3390,36 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         </div>
       </button>
 
+      <!-- Mantener pantalla encendida al leer -->
+      <label class="settings-menu-row flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl cursor-pointer">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="w-5 h-5 flex items-center justify-center flex-shrink-0">
+            <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" stroke-width="1.95" viewBox="0 0 24 24"><rect x="6.5" y="3.5" width="11" height="17" rx="2.25"></rect><path stroke-linecap="round" d="M10.5 17.25h3"></path></svg>
+          </span>
+          <span class="font-medium truncate" data-i18n="keepScreenOnLabel">Mantener pantalla encendida</span>
+        </div>
+        <span class="relative inline-flex items-center flex-shrink-0">
+          <input type="checkbox" id="toggleAppKeepScreenOn" class="sr-only peer">
+          <span class="w-8 h-[18px] rounded-full transition-colors border peer-checked:border-transparent" style="background-color: var(--app-bg); border-color: var(--app-border);"></span>
+          <span class="absolute left-0.5 w-3.5 h-3.5 rounded-full bg-white border border-black/15 shadow-md transition-transform peer-checked:translate-x-3.5"></span>
+        </span>
+      </label>
+
+      <!-- Tiempo estimado de lectura -->
+      <label class="settings-menu-row flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl cursor-pointer">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="w-5 h-5 flex items-center justify-center flex-shrink-0">
+            <svg class="w-4 h-4 opacity-75" fill="none" stroke="currentColor" stroke-width="1.95" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path stroke-linecap="round" stroke-linejoin="round" d="M12 7.5v4.75l3 1.75"></path></svg>
+          </span>
+          <span class="font-medium truncate" data-i18n="showReadingTimeLabel">Tiempo de lectura</span>
+        </div>
+        <span class="relative inline-flex items-center flex-shrink-0">
+          <input type="checkbox" id="toggleAppReadingTime" checked="" class="sr-only peer">
+          <span class="w-8 h-[18px] rounded-full transition-colors border peer-checked:border-transparent" style="background-color: var(--app-bg); border-color: var(--app-border);"></span>
+          <span class="absolute left-0.5 w-3.5 h-3.5 rounded-full bg-white border border-black/15 shadow-md transition-transform peer-checked:translate-x-3.5"></span>
+        </span>
+      </label>
+
       <div class="h-[1px] my-0.5 mx-2" style="background-color: var(--app-border);"></div>
 
       <!-- Personalizar Interfaz -->
@@ -4009,10 +4051,10 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
       <!-- Botones flotantes laterales < y > para pasar capítulo -->
       <div id="readerSideControls" class="z-30 opacity-100 pointer-events-auto transition-opacity duration-200">
-        <button type="button" id="btnSidePrev" data-i18n-title="prevChapterTitle" data-i18n-aria-label="prevChapterTitle" aria-label="Capítulo Anterior" title="Capítulo Anterior" class="pointer-events-auto absolute left-3 top-1/2 -translate-y-1/2 z-30 w-11 h-11 rounded-full flex items-center justify-center shadow-xl border active:scale-90 transition-transform" style="background: rgba(0,0,0,0.68); color: #fff; border-color: rgba(255,255,255,0.16);">
+        <button type="button" id="btnSidePrev" data-i18n-title="prevChapterTitle" data-i18n-aria-label="prevChapterTitle" aria-label="Capítulo Anterior" title="Capítulo Anterior" class="nyx-side-chevron pointer-events-auto absolute left-3 top-1/2 -translate-y-1/2 z-30 w-11 h-11 bg-transparent border-0 flex items-center justify-center active:scale-90 transition-transform" style="color: var(--reader-text);">
           <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5"></path></svg>
         </button>
-        <button type="button" id="btnSideNext" data-i18n-title="nextChapterTitle" data-i18n-aria-label="nextChapterTitle" aria-label="Capítulo Siguiente" title="Capítulo Siguiente" class="pointer-events-auto absolute right-3 top-1/2 -translate-y-1/2 z-30 w-11 h-11 rounded-full flex items-center justify-center shadow-xl border active:scale-90 transition-transform" style="background: rgba(0,0,0,0.68); color: #fff; border-color: rgba(255,255,255,0.16);">
+        <button type="button" id="btnSideNext" data-i18n-title="nextChapterTitle" data-i18n-aria-label="nextChapterTitle" aria-label="Capítulo Siguiente" title="Capítulo Siguiente" class="nyx-side-chevron pointer-events-auto absolute right-3 top-1/2 -translate-y-1/2 z-30 w-11 h-11 bg-transparent border-0 flex items-center justify-center active:scale-90 transition-transform" style="color: var(--reader-text);">
           <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5"></path></svg>
         </button>
       </div>
@@ -4320,8 +4362,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         <div id="aaPanelMainView">
           <!-- 1. Flujo / Modo de Lectura -->
           <div class="px-4 pt-3 pb-2.5 border-b relative" style="border-color: var(--app-border);">
-            <div class="text-[11px] font-medium opacity-70 text-center mb-2 px-8" data-i18n="readingModeLabel">Modo de Lectura</div>
-            <button type="button" id="btnCloseAaPanel" data-i18n-aria-label="closeLabel" aria-label="Cerrar" class="nyx-close-x nyx-close-x-sm absolute top-2.5 right-2.5">✕</button>
+            <div class="text-[11px] font-medium opacity-70 text-center mb-2 px-6" data-i18n="readingModeLabel">Modo de Lectura</div>
+            <button type="button" id="btnCloseAaPanel" data-i18n-aria-label="closeLabel" aria-label="Cerrar" class="nyx-close-x nyx-close-x-sm absolute top-2 right-3">✕</button>
             <div class="grid grid-cols-2 gap-2">
               <button type="button" id="btnReadingModePaginated" class="py-1.5 px-2 rounded-xl flex flex-col items-center justify-center gap-1 transition active:scale-95">
                 <svg class="w-6 h-6" fill="none" stroke="currentColor" stroke-width="1.85" viewBox="0 0 24 24">
@@ -5019,6 +5061,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         languageLabel: "Idioma",
         lightMode: "Modo claro",
         darkMode: "Modo oscuro",
+        keepScreenOnLabel: "Mantener pantalla encendida",
+        showReadingTimeLabel: "Tiempo de lectura",
         configLabel: "Configuraciones de la App",
         advancedSettings: "Configuraciones Avanzadas",
         storageLabel: "Memoria IndexedDB",
@@ -5278,6 +5322,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         languageLabel: "Language",
         lightMode: "Light mode",
         darkMode: "Dark mode",
+        keepScreenOnLabel: "Keep screen on",
+        showReadingTimeLabel: "Reading time",
         configLabel: "App Settings",
         advancedSettings: "Advanced Settings",
         storageLabel: "IndexedDB Storage",
@@ -6614,7 +6660,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       bg: "#121212",
       surface: "#1e1e21",
       accent: "#9d4edd",
-      text: "#f5f5f7"
+      text: "#f5f5f7",
+      keepScreenOn: false,
+      showReadingTime: true
     };
 
     const baseFontsList = [
@@ -6686,6 +6734,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       if (typeof rawCfg.surface === "string") out.surface = sanitizeCssColor(rawCfg.surface, appConfig.surface);
       if (typeof rawCfg.accent === "string") out.accent = sanitizeCssColor(rawCfg.accent, appConfig.accent);
       if (typeof rawCfg.text === "string") out.text = sanitizeCssColor(rawCfg.text, appConfig.text);
+      if (typeof rawCfg.keepScreenOn === "boolean") out.keepScreenOn = rawCfg.keepScreenOn;
+      if (typeof rawCfg.showReadingTime === "boolean") out.showReadingTime = rawCfg.showReadingTime;
       return out;
     }
 
@@ -6983,6 +7033,31 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       syncThemeModeBadge(currentLang);
       dbSave("settings", { key: "appConfig", val: appConfig });
       showToast(isDark ? (currentLang === "es" ? "Tema Claro activado" : "Light theme enabled") : (currentLang === "es" ? "Tema Oscuro activado" : "Dark theme enabled"));
+    });
+
+    function syncNativeScreenWakeLock() {
+      try {
+        const navBridge = window.NyxenAndroidNav || (window.parent && window.parent.NyxenAndroidNav);
+        if (navBridge && typeof navBridge.setKeepScreenOn === "function") {
+          navBridge.setKeepScreenOn(Boolean(appConfig.keepScreenOn));
+        }
+      } catch (e) {}
+    }
+
+    safeOn("toggleAppKeepScreenOn", "change", (e) => {
+      appConfig.keepScreenOn = Boolean(e.target.checked);
+      syncSwitchTrack(e.target);
+      syncNativeScreenWakeLock();
+      dbSave("settings", { key: "appConfig", val: appConfig });
+    });
+
+    safeOn("toggleAppReadingTime", "change", (e) => {
+      appConfig.showReadingTime = Boolean(e.target.checked);
+      syncSwitchTrack(e.target);
+      if (typeof updateReaderBottomProgressBar === "function") {
+        updateReaderBottomProgressBar();
+      }
+      dbSave("settings", { key: "appConfig", val: appConfig });
     });
 
     function toggleAdvSubSection(activeBodyId, activeIconId, activeBtnId) {
@@ -8185,6 +8260,97 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         endSwCriticalOp("import-epub");
       }
     });
+
+    let pendingExternalEpubQueue = [];
+    let isImportingExternalEpub = false;
+    const processedExternalEpubTokens = new Set();
+
+    async function processExternalEpubQueue() {
+      if (isImportingExternalEpub || pendingExternalEpubQueue.length === 0) return;
+      if (isSwCommitLocked()) {
+        setTimeout(() => { processExternalEpubQueue(); }, 250);
+        return;
+      }
+      isImportingExternalEpub = true;
+      const item = pendingExternalEpubQueue.shift();
+      const overlay = document.getElementById("loadingOverlay");
+      const loadingTextEl = document.getElementById("loadingText");
+      beginSwCriticalOp("import-external-epub");
+
+      try {
+        if (typeof JSZip === "undefined") {
+          showToast(currentLang === "es" ? "Motor JSZip no disponible sin conexión." : "JSZip engine unavailable offline.");
+          return;
+        }
+        overlay?.classList.remove("hidden");
+        if (loadingTextEl) {
+          loadingTextEl.textContent = currentLang === "es" ? "Abriendo libro..." : "Opening book...";
+        }
+
+        const resp = await fetch(`/__external_epub/${encodeURIComponent(item.token)}`, { cache: "no-store" });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const epubBlob = await resp.blob();
+        const fileName = item.fileName && typeof item.fileName === "string" ? item.fileName : "book.epub";
+        const file = new File([epubBlob], fileName, { type: "application/epub+zip" });
+
+        const { bookRecord, assetBlobs } = await parseLocalEpub(file);
+        const norm = (v) => String(v || "").trim().toLowerCase();
+        const existingBook = Array.isArray(booksList)
+          ? booksList.find(b =>
+              b &&
+              norm(b.title) === norm(bookRecord.title) &&
+              norm(b.author) === norm(bookRecord.author) &&
+              Number(b.totalChapters || 0) === Number(bookRecord.totalChapters || 0)
+            )
+          : null;
+
+        if (existingBook) {
+          bookRecord.chapters = [];
+          bookRecord.footnotes = {};
+          if (Array.isArray(assetBlobs)) assetBlobs.length = 0;
+          currentBook = existingBook;
+          overlay?.classList.add("hidden");
+          await showView("reader");
+          showToast(currentLang === "es" ? "Libro abierto desde tu biblioteca" : "Opened from your library");
+        } else {
+          bookRecord.hasStartedReading = false;
+          bookRecord.currentChapter = 0;
+          bookRecord.chapterScrollRatio = 0;
+          const savedOk = await saveFullBookToDb(bookRecord, assetBlobs);
+          bookRecord.chapters = [];
+          bookRecord.footnotes = {};
+          if (Array.isArray(assetBlobs)) assetBlobs.length = 0;
+          if (!savedOk) throw new Error("IndexedDB save failed");
+
+          booksList = await dbGetAll("books");
+          const savedBook = booksList.find(b => b && b.id === bookRecord.id) || bookRecord;
+          currentBook = savedBook;
+          overlay?.classList.add("hidden");
+          await showView("reader", { resetScroll: true });
+          showToast(currentLang === "es" ? "Libro abierto e importado" : "Book opened and imported");
+        }
+      } catch (err) {
+        console.error("External EPUB open error:", err);
+        overlay?.classList.add("hidden");
+        showToast(currentLang === "es" ? "No se pudo abrir el archivo EPUB." : "Could not open EPUB file.");
+      } finally {
+        if (loadingTextEl) {
+          loadingTextEl.textContent = currentLang === "es" ? "Cargando..." : "Loading...";
+        }
+        endSwCriticalOp("import-external-epub");
+        isImportingExternalEpub = false;
+        if (pendingExternalEpubQueue.length > 0) {
+          processExternalEpubQueue();
+        }
+      }
+    }
+
+    window.__nyxenOpenExternalEpub = function (token, fileName) {
+      if (!token || typeof token !== "string" || processedExternalEpubTokens.has(token)) return;
+      processedExternalEpubTokens.add(token);
+      pendingExternalEpubQueue.push({ token, fileName: fileName || "book.epub" });
+      processExternalEpubQueue();
+    };
 
     /* -------------------------------------------------------------
        9. BIBLIOTECA WATTPAD
@@ -12268,7 +12434,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         chTitleEl.textContent = chName;
       }
       const capPrefix = currentLang === "es" ? "Cap." : "Ch.";
-      const nextStats = `${capPrefix} ${curIdx + 1}/${totalChapters} · ${estimate.bookPct}%`;
+      const timeLabel = appConfig.showReadingTime !== false && estimate.chapterMinutes > 0
+        ? formatReadingDuration(estimate.chapterMinutes, currentLang)
+        : "";
+      const timeSegment = timeLabel ? ` · ${timeLabel}` : "";
+      const nextStats = `${capPrefix} ${curIdx + 1}/${totalChapters}${timeSegment} · ${estimate.bookPct}%`;
       if (lastBottomStatsText !== nextStats) {
         lastBottomStatsText = nextStats;
         statsEl.textContent = nextStats;
@@ -19282,6 +19452,20 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       if (!skipLanguage && typeof syncThemeModeBadge === "function") {
         syncThemeModeBadge(currentLang);
       }
+      const keepScreenEl = document.getElementById("toggleAppKeepScreenOn");
+      if (keepScreenEl) {
+        keepScreenEl.checked = Boolean(appConfig.keepScreenOn);
+        syncSwitchTrack(keepScreenEl);
+      }
+      const readingTimeEl = document.getElementById("toggleAppReadingTime");
+      if (readingTimeEl) {
+        readingTimeEl.checked = appConfig.showReadingTime !== false;
+        syncSwitchTrack(readingTimeEl);
+      }
+      syncNativeScreenWakeLock();
+      if (typeof updateReaderBottomProgressBar === "function") {
+        updateReaderBottomProgressBar();
+      }
       updateChapterRibbonState();
       const panelTypoOpen = !document.getElementById("panelTypography")?.classList.contains("hidden");
       const uiModalOpen = !document.getElementById("uiSettingsModal")?.classList.contains("hidden");
@@ -19376,10 +19560,15 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         toast.className = "fixed bottom-6 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full text-xs font-semibold shadow-2xl border z-[300] transition-opacity duration-300 pointer-events-none whitespace-nowrap max-w-[90vw] truncate";
         document.body.appendChild(toast);
       }
-      const isAppLight = getContrastTitleColor(appConfig.surface || appConfig.bg) === "#000000";
-      toast.style.backgroundColor = isAppLight ? "rgba(24, 24, 27, 0.94)" : "rgba(255, 255, 255, 0.95)";
-      toast.style.color = isAppLight ? "#ffffff" : "#111827";
-      toast.style.borderColor = isAppLight ? "rgba(255, 255, 255, 0.14)" : "rgba(0, 0, 0, 0.12)";
+      const readerView = document.getElementById("viewReader");
+      const isReaderVisible = Boolean(readerView && !readerView.classList.contains("hidden"));
+      const activeThemeBg = isReaderVisible
+        ? (readerConfig.bgColor || appConfig.surface || appConfig.bg)
+        : (appConfig.surface || appConfig.bg);
+      const isThemeLight = getContrastTitleColor(activeThemeBg) === "#000000";
+      toast.style.backgroundColor = isThemeLight ? "rgba(255, 255, 255, 0.96)" : "rgba(10, 10, 12, 0.96)";
+      toast.style.color = isThemeLight ? "#000000" : "#ffffff";
+      toast.style.borderColor = isThemeLight ? "rgba(0, 0, 0, 0.14)" : "rgba(255, 255, 255, 0.18)";
       if (toast._hideTimer) clearTimeout(toast._hideTimer);
       toast.textContent = msg;
       toast.style.opacity = "1";
@@ -19387,6 +19576,18 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         toast.style.opacity = "0";
       }, Math.max(1200, durationMs));
     }
+
+    window.__nyxenShowToast = function (msg, durationMs = 2200) {
+      let resolved = String(msg || "");
+      if (resolved === "__EXIT_CONFIRM__") {
+        resolved = currentLang === "en" ? "Press back again to exit" : "Presiona atrás otra vez para salir";
+      } else if (resolved === "__EPUB_OPEN_ERROR__") {
+        resolved = currentLang === "en" ? "Could not open EPUB file" : "No se pudo abrir el archivo EPUB";
+      }
+      if (!resolved) return false;
+      showToast(resolved, durationMs);
+      return true;
+    };
 
     /* -------------------------------------------------------------
        17. INICIALIZACIÓN COMPLETA Y MIGRACIÓN NO DESTRUCTIVA
@@ -19552,6 +19753,17 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         });
         scheduleSafeWindowEvaluation();
         syncLocalNavState(true);
+        try {
+          const parentPending = window.parent && window.parent !== window && window.parent.__NYXEN_PENDING_EPUB__;
+          if (parentPending && parentPending.token) {
+            window.parent.__NYXEN_PENDING_EPUB__ = null;
+            window.__nyxenOpenExternalEpub(parentPending.token, parentPending.fileName);
+          }
+          const navBridge = window.NyxenAndroidNav || (window.parent && window.parent.NyxenAndroidNav);
+          if (navBridge && typeof navBridge.notifyReaderReady === "function") {
+            navBridge.notifyReaderReady();
+          }
+        } catch (e) {}
       } catch (err) {
         console.error("Error crítico inicializando Nyxen:", err);
         updateTempStorageWarningBanner();

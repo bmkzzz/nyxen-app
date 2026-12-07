@@ -32,6 +32,55 @@
         } catch (e) {}
         return false;
       };
+      window.__nyxenOpenExternalEpub = function (token, fileName) {
+        window.__NYXEN_PENDING_EPUB__ = { token: token, fileName: fileName };
+        try {
+          var frame = document.querySelector("iframe");
+          if (frame && frame.contentWindow && typeof frame.contentWindow.__nyxenOpenExternalEpub === "function") {
+            window.__NYXEN_PENDING_EPUB__ = null;
+            frame.contentWindow.__nyxenOpenExternalEpub(token, fileName);
+            return true;
+          }
+        } catch (e) {}
+        return false;
+      };
+      window.__nyxenShowToast = function (msg, durationMs) {
+        try {
+          var frame = document.querySelector("iframe");
+          if (frame && frame.contentWindow && typeof frame.contentWindow.__nyxenShowToast === "function") {
+            return Boolean(frame.contentWindow.__nyxenShowToast(msg, durationMs));
+          }
+        } catch (e) {}
+        var resolved = String(msg || "");
+        if (resolved === "__EXIT_CONFIRM__") resolved = "Presiona atrás otra vez para salir";
+        else if (resolved === "__EPUB_OPEN_ERROR__") resolved = "No se pudo abrir el archivo EPUB";
+        if (!resolved || !document.body) return false;
+        var toast = document.getElementById("nyxHostToast");
+        if (!toast) {
+          toast = document.createElement("div");
+          toast.id = "nyxHostToast";
+          toast.style.cssText = "position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:8px 16px;border-radius:9999px;font-size:12px;font-weight:600;border:1px solid;z-index:9999;pointer-events:none;white-space:nowrap;max-width:90vw;overflow:hidden;text-overflow:ellipsis;box-shadow:0 12px 28px rgba(0,0,0,0.35);transition:opacity 0.25s ease;font-family:sans-serif;";
+          document.body.appendChild(toast);
+        }
+        var meta = document.querySelector('meta[name="theme-color"]');
+        var bgHex = (meta && meta.getAttribute("content")) || "#121212";
+        var hex = bgHex.replace("#", "").trim();
+        var isLight = false;
+        if (hex.length === 6) {
+          var r = parseInt(hex.slice(0, 2), 16) || 0;
+          var g = parseInt(hex.slice(2, 4), 16) || 0;
+          var b = parseInt(hex.slice(4, 6), 16) || 0;
+          isLight = ((r * 299 + g * 587 + b * 114) / 1000) >= 128;
+        }
+        toast.style.backgroundColor = isLight ? "rgba(255,255,255,0.96)" : "rgba(10,10,12,0.96)";
+        toast.style.color = isLight ? "#000000" : "#ffffff";
+        toast.style.borderColor = isLight ? "rgba(0,0,0,0.14)" : "rgba(255,255,255,0.18)";
+        if (toast._hideTimer) clearTimeout(toast._hideTimer);
+        toast.textContent = resolved;
+        toast.style.opacity = "1";
+        toast._hideTimer = setTimeout(function () { toast.style.opacity = "0"; }, Math.max(1200, Number(durationMs) || 2200));
+        return true;
+      };
     </script>
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />

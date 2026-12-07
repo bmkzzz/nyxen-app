@@ -24,7 +24,6 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -43,20 +42,44 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.FilterInputStream
 import java.io.IOException
+import java.io.InputStream
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import org.json.JSONObject
 
 private const val ASSET_HOST = "appassets.androidplatform.net"
 private const val WEB_URL = "https://$ASSET_HOST/index.html"
+private const val EXTERNAL_EPUB_PATH_PREFIX = "/__external_epub/"
 private const val EXIT_CONFIRM_WINDOW_MS = 2000L
 private const val MAX_EXPORT_BYTES = 150 * 1024 * 1024
 private const val MAX_EXPORT_DATA_URL_CHARS = 210 * 1024 * 1024
+private const val MAX_EXTERNAL_EPUB_BYTES = 120 * 1024 * 1024
+
+data class PendingExternalEpub(
+    val token: String,
+    val fileName: String,
+    val file: File,
+)
 
 class MainActivity : ComponentActivity() {
   @Volatile private var isReaderActiveInWeb: Boolean = false
+  @Volatile private var isKeepScreenOnEnabled: Boolean = false
+  @Volatile private var isWebAppReady: Boolean = false
+  @Volatile private var pendingExternalEpub: PendingExternalEpub? = null
+  private val externalEpubsByToken = ConcurrentHashMap<String, PendingExternalEpub>()
+  private val mainHandler = Handler(Looper.getMainLooper())
+  private val epubImportExecutor = Executors.newSingleThreadExecutor()
   private var activeWebView: WebView? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -68,15 +91,45 @@ class MainActivity : ComponentActivity() {
       FullscreenWebViewScreen(
           url = WEB_URL,
           onWebViewReady = { webView -> activeWebView = webView },
-          onReaderActiveChanged = { active -> isReaderActiveInWeb = active },
+          onReaderActiveChanged = { active ->
+            isReaderActiveInWeb = active
+            updateKeepScreenOnFlag()
+          },
+          onKeepScreenOnChanged = { enabled ->
+            isKeepScreenOnEnabled = enabled
+            updateKeepScreenOnFlag()
+          },
+          onReaderAppReady = { webView ->
+            isWebAppReady = true
+            dispatchPendingExternalEpub(webView)
+          },
+          externalEpubProvider = { token -> externalEpubsByToken.remove(token) },
       )
     }
+
+    handleIncomingEpubIntent(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleIncomingEpubIntent(intent)
+  }
+
+  override fun onDestroy() {
+    super.onDestroy()
+    epubImportExecutor.shutdownNow()
+    externalEpubsByToken.values.forEach { it.file.delete() }
+    externalEpubsByToken.clear()
+    pendingExternalEpub?.file?.delete()
+    pendingExternalEpub = null
   }
 
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (hasFocus) {
       configureImmersiveFullscreen()
+      updateKeepScreenOnFlag()
     }
   }
 
@@ -112,6 +165,152 @@ class MainActivity : ComponentActivity() {
     controller.systemBarsBehavior =
         WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
   }
+
+  private fun updateKeepScreenOnFlag() {
+    if (isReaderActiveInWeb && isKeepScreenOnEnabled) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    } else {
+      window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+  }
+
+  private fun handleIncomingEpubIntent(incomingIntent: Intent?) {
+    if (incomingIntent == null) return
+    val targetUri: Uri? =
+        when (incomingIntent.action) {
+          Intent.ACTION_VIEW -> incomingIntent.data
+          Intent.ACTION_SEND ->
+              IntentCompat.getParcelableExtra(incomingIntent, Intent.EXTRA_STREAM, Uri::class.java)
+          else -> null
+        }
+    if (targetUri == null) return
+    val scheme = targetUri.scheme?.lowercase()
+    if (scheme != "content" && scheme != "file") return
+
+    epubImportExecutor.execute {
+      val imported = copyIncomingEpubToCache(targetUri)
+      if (imported == null) {
+        mainHandler.post {
+          activeWebView?.evaluateJavascript(
+              "window.__nyxenShowToast && window.__nyxenShowToast('__EPUB_OPEN_ERROR__');",
+              null,
+          )
+        }
+        return@execute
+      }
+      externalEpubsByToken[imported.token] = imported
+      pendingExternalEpub = imported
+      mainHandler.post {
+        val wv = activeWebView
+        if (isWebAppReady && wv != null) {
+          dispatchPendingExternalEpub(wv)
+        }
+      }
+    }
+  }
+
+  private fun dispatchPendingExternalEpub(webView: WebView) {
+    val entry = pendingExternalEpub ?: return
+    pendingExternalEpub = null
+    val js =
+        "window.__nyxenOpenExternalEpub && window.__nyxenOpenExternalEpub(${JSONObject.quote(entry.token)}, ${JSONObject.quote(entry.fileName)});"
+    webView.evaluateJavascript(js, null)
+  }
+
+  private fun copyIncomingEpubToCache(uri: Uri): PendingExternalEpub? {
+    return runCatching {
+          val resolver = contentResolver
+          var displayName = "book.epub"
+          var declaredSize = -1L
+          resolver.query(
+                  uri,
+                  arrayOf(
+                      android.provider.OpenableColumns.DISPLAY_NAME,
+                      android.provider.OpenableColumns.SIZE,
+                  ),
+                  null,
+                  null,
+                  null,
+              )
+              ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                  val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                  if (nameIdx >= 0) {
+                    val candidate = cursor.getString(nameIdx)
+                    if (!candidate.isNullOrBlank()) displayName = candidate
+                  }
+                  val sizeIdx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                  if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                    declaredSize = cursor.getLong(sizeIdx)
+                  }
+                }
+              }
+
+          if (displayName == "book.epub") {
+            val seg = uri.lastPathSegment
+            if (!seg.isNullOrBlank()) displayName = seg
+          }
+          if (declaredSize > MAX_EXTERNAL_EPUB_BYTES) return null
+
+          val token = UUID.randomUUID().toString()
+          val outFile = File(cacheDir, "ext_import_$token.epub")
+          cacheDir.listFiles()?.forEach { stale ->
+            if (
+                stale.name.startsWith("ext_import_") &&
+                    stale.name.endsWith(".epub") &&
+                    stale.name != outFile.name &&
+                    externalEpubsByToken.values.none { it.file.absolutePath == stale.absolutePath }
+            ) {
+              stale.delete()
+            }
+          }
+
+          var totalBytes = 0L
+          var hasZipMagic = false
+          val input = resolver.openInputStream(uri) ?: return null
+          input.use { stream ->
+            FileOutputStream(outFile).use { fos ->
+              val buffer = ByteArray(64 * 1024)
+              var firstChunk = true
+              while (true) {
+                val read = stream.read(buffer)
+                if (read <= 0) break
+                if (firstChunk) {
+                  firstChunk = false
+                  hasZipMagic =
+                      read >= 4 &&
+                          buffer[0] == 0x50.toByte() &&
+                          buffer[1] == 0x4B.toByte() &&
+                          buffer[2] == 0x03.toByte() &&
+                          buffer[3] == 0x04.toByte()
+                  if (!hasZipMagic) {
+                    outFile.delete()
+                    return null
+                  }
+                }
+                totalBytes += read
+                if (totalBytes > MAX_EXTERNAL_EPUB_BYTES) {
+                  outFile.delete()
+                  return null
+                }
+                fos.write(buffer, 0, read)
+              }
+            }
+          }
+
+          if (!hasZipMagic || totalBytes <= 0L) {
+            outFile.delete()
+            return null
+          }
+
+          val cleanedName =
+              sanitizeExportFilename(displayName).let { base ->
+                if (base.lowercase().endsWith(".epub")) base else "$base.epub"
+              }
+          PendingExternalEpub(token = token, fileName = cleanedName, file = outFile)
+        }
+        .getOrNull()
+  }
 }
 
 private class NyxenExportBridge(
@@ -137,6 +336,8 @@ private class NyxenExportBridge(
 private class NyxenNavigationBridge(
     private val webViewProvider: () -> WebView?,
     private val onReaderActiveChanged: (Boolean) -> Unit,
+    private val onKeepScreenOnChanged: (Boolean) -> Unit,
+    private val onReaderAppReady: (WebView) -> Unit,
 ) {
   private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -148,6 +349,25 @@ private class NyxenNavigationBridge(
       onReaderActiveChanged(active)
     }
   }
+
+  @JavascriptInterface
+  fun setKeepScreenOn(enabled: Boolean) {
+    mainHandler.post {
+      val currentUrl = webViewProvider()?.url ?: return@post
+      if (!currentUrl.startsWith("https://$ASSET_HOST/")) return@post
+      onKeepScreenOnChanged(enabled)
+    }
+  }
+
+  @JavascriptInterface
+  fun notifyReaderReady() {
+    mainHandler.post {
+      val wv = webViewProvider() ?: return@post
+      val currentUrl = wv.url ?: return@post
+      if (!currentUrl.startsWith("https://$ASSET_HOST/")) return@post
+      onReaderAppReady(wv)
+    }
+  }
 }
 
 @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
@@ -156,6 +376,9 @@ fun FullscreenWebViewScreen(
     url: String,
     onWebViewReady: (WebView?) -> Unit = {},
     onReaderActiveChanged: (Boolean) -> Unit = {},
+    onKeepScreenOnChanged: (Boolean) -> Unit = {},
+    onReaderAppReady: (WebView) -> Unit = {},
+    externalEpubProvider: (String) -> PendingExternalEpub? = { null },
 ) {
   val context = LocalContext.current
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -223,12 +446,10 @@ fun FullscreenWebViewScreen(
           (context as? Activity)?.finish()
         } else {
           lastBackPressAt = now
-          Toast.makeText(
-                  context,
-                  "Presiona atrás otra vez para salir",
-                  Toast.LENGTH_SHORT,
-              )
-              .show()
+          wv.evaluateJavascript(
+              "window.__nyxenShowToast && window.__nyxenShowToast('__EXIT_CONFIRM__', 2000);",
+              null,
+          )
         }
       }
     }
@@ -299,6 +520,8 @@ fun FullscreenWebViewScreen(
               NyxenNavigationBridge(
                   webViewProvider = { this },
                   onReaderActiveChanged = onReaderActiveChanged,
+                  onKeepScreenOnChanged = onKeepScreenOnChanged,
+                  onReaderAppReady = onReaderAppReady,
               ),
               "NyxenAndroidNav",
           )
@@ -405,7 +628,12 @@ fun FullscreenWebViewScreen(
                   ) {
                     return null
                   }
-                  return openLocalAssetResponse(viewContext, reqUrl.path)
+                  val reqPath = reqUrl.path.orEmpty()
+                  if (reqPath.startsWith(EXTERNAL_EPUB_PATH_PREFIX)) {
+                    val token = reqPath.removePrefix(EXTERNAL_EPUB_PATH_PREFIX)
+                    return openExternalEpubResponse(token, externalEpubProvider)
+                  }
+                  return openLocalAssetResponse(viewContext, reqPath)
                 }
 
                 override fun shouldOverrideUrlLoading(
@@ -472,6 +700,50 @@ private fun sanitizeExportFilename(rawName: String?): String {
           ?.trim()
           .orEmpty()
   return if (cleaned.isBlank() || cleaned == "." || cleaned == "..") "nyxen_export" else cleaned
+}
+
+private fun openExternalEpubResponse(
+    token: String,
+    externalEpubProvider: (String) -> PendingExternalEpub?,
+): WebResourceResponse {
+  val isUuid = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+      .matches(token)
+  val entry = if (isUuid) externalEpubProvider(token) else null
+  val securityHeaders =
+      mapOf(
+          "Access-Control-Allow-Origin" to "https://$ASSET_HOST",
+          "X-Content-Type-Options" to "nosniff",
+          "Referrer-Policy" to "no-referrer",
+          "Cache-Control" to "no-store",
+      )
+  if (entry == null || !entry.file.exists()) {
+    return WebResourceResponse(
+        "text/plain",
+        "UTF-8",
+        404,
+        "Not Found",
+        securityHeaders,
+        ByteArrayInputStream(ByteArray(0)),
+    )
+  }
+  val autoDeletingStream: InputStream =
+      object : FilterInputStream(FileInputStream(entry.file)) {
+        override fun close() {
+          try {
+            super.close()
+          } finally {
+            entry.file.delete()
+          }
+        }
+      }
+  return WebResourceResponse(
+      "application/epub+zip",
+      null,
+      200,
+      "OK",
+      securityHeaders,
+      autoDeletingStream,
+  )
 }
 
 private fun openLocalAssetResponse(
