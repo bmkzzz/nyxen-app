@@ -22,16 +22,6 @@
         } catch (e) {}
         return false;
       };
-      window.__nyxenPageStep = function (dir) {
-        try {
-          var frame = document.querySelector("iframe");
-          if (frame && frame.contentWindow && typeof frame.contentWindow.__nyxenPageStep === "function") {
-            frame.contentWindow.__nyxenPageStep(dir);
-            return true;
-          }
-        } catch (e) {}
-        return false;
-      };
       window.__nyxenOpenExternalEpub = function (token, fileName) {
         window.__NYXEN_PENDING_EPUB__ = { token: token, fileName: fileName };
         try {

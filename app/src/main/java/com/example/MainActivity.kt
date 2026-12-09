@@ -12,7 +12,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
-import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
@@ -30,18 +29,24 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
 import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -62,14 +67,25 @@ private const val ASSET_HOST = "appassets.androidplatform.net"
 private const val WEB_URL = "https://$ASSET_HOST/index.html"
 private const val EXTERNAL_EPUB_PATH_PREFIX = "/__external_epub/"
 private const val EXIT_CONFIRM_WINDOW_MS = 2000L
-private const val MAX_EXPORT_BYTES = 150 * 1024 * 1024
-private const val MAX_EXPORT_DATA_URL_CHARS = 210 * 1024 * 1024
+private const val PREFS_NAME = "nyxen_prefs"
+private const val KEY_APP_BG_COLOR = "app_bg_color"
+private const val DEFAULT_BG_HEX = "#121212"
+private const val MAX_EXPORT_BYTES = 250L * 1024L * 1024L
+private const val MAX_EXPORT_DATA_URL_CHARS = 32 * 1024 * 1024
+private const val MAX_SHARE_PNG_BYTES = 18 * 1024 * 1024
 private const val MAX_EXTERNAL_EPUB_BYTES = 120 * 1024 * 1024
+private const val MAX_ACTIVE_EXPORT_SESSIONS = 4
 
 data class PendingExternalEpub(
     val token: String,
     val fileName: String,
     val file: File,
+)
+
+private data class ExportSession(
+    val file: File,
+    val fileName: String,
+    var totalBytes: Long = 0L,
 )
 
 class MainActivity : ComponentActivity() {
@@ -79,7 +95,7 @@ class MainActivity : ComponentActivity() {
   @Volatile private var pendingExternalEpub: PendingExternalEpub? = null
   private val externalEpubsByToken = ConcurrentHashMap<String, PendingExternalEpub>()
   private val mainHandler = Handler(Looper.getMainLooper())
-  private val epubImportExecutor = Executors.newSingleThreadExecutor()
+  private val ioExecutor = Executors.newSingleThreadExecutor()
   private var activeWebView: WebView? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -87,9 +103,16 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
     configureImmersiveFullscreen()
 
+    val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val initialBgColor = prefs.getInt(KEY_APP_BG_COLOR, Color.parseColor(DEFAULT_BG_HEX))
+    window.decorView.setBackgroundColor(initialBgColor)
+
     setContent {
+      var hostBgColor by remember { mutableIntStateOf(initialBgColor) }
+
       FullscreenWebViewScreen(
           url = WEB_URL,
+          hostBgColor = hostBgColor,
           onWebViewReady = { webView -> activeWebView = webView },
           onReaderActiveChanged = { active ->
             isReaderActiveInWeb = active
@@ -98,6 +121,11 @@ class MainActivity : ComponentActivity() {
           onKeepScreenOnChanged = { enabled ->
             isKeepScreenOnEnabled = enabled
             updateKeepScreenOnFlag()
+          },
+          onAppBackgroundChanged = { newColorInt ->
+            hostBgColor = newColorInt
+            window.decorView.setBackgroundColor(newColorInt)
+            prefs.edit().putInt(KEY_APP_BG_COLOR, newColorInt).apply()
           },
           onReaderAppReady = { webView ->
             isWebAppReady = true
@@ -118,7 +146,7 @@ class MainActivity : ComponentActivity() {
 
   override fun onDestroy() {
     super.onDestroy()
-    epubImportExecutor.shutdownNow()
+    ioExecutor.shutdownNow()
     externalEpubsByToken.values.forEach { it.file.delete() }
     externalEpubsByToken.clear()
     pendingExternalEpub?.file?.delete()
@@ -131,24 +159,6 @@ class MainActivity : ComponentActivity() {
       configureImmersiveFullscreen()
       updateKeepScreenOnFlag()
     }
-  }
-
-  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-    val keyCode = event.keyCode
-    if (
-        isReaderActiveInWeb &&
-            (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP)
-    ) {
-      if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-        val dir = if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1
-        activeWebView?.evaluateJavascript(
-            "window.__nyxenPageStep && window.__nyxenPageStep($dir);",
-            null,
-        )
-      }
-      return true
-    }
-    return super.dispatchKeyEvent(event)
   }
 
   private fun configureImmersiveFullscreen() {
@@ -187,7 +197,7 @@ class MainActivity : ComponentActivity() {
     val scheme = targetUri.scheme?.lowercase()
     if (scheme != "content" && scheme != "file") return
 
-    epubImportExecutor.execute {
+    ioExecutor.execute {
       val imported = copyIncomingEpubToCache(targetUri)
       if (imported == null) {
         mainHandler.post {
@@ -314,10 +324,12 @@ class MainActivity : ComponentActivity() {
 }
 
 private class NyxenExportBridge(
+    private val context: Context,
     private val webViewProvider: () -> WebView?,
-    private val onExportReady: (bytes: ByteArray, filename: String) -> Unit,
+    private val onExportFileReady: (file: File, filename: String) -> Unit,
 ) {
   private val mainHandler = Handler(Looper.getMainLooper())
+  private val exportSessions = ConcurrentHashMap<String, ExportSession>()
 
   @JavascriptInterface
   fun saveDataUrl(dataUrl: String?, filename: String?) {
@@ -326,9 +338,153 @@ private class NyxenExportBridge(
       val currentUrl = webViewProvider()?.url ?: return@post
       if (!currentUrl.startsWith("https://$ASSET_HOST/")) return@post
       val bytes = decodeDataUrlBytes(dataUrl) ?: return@post
-      if (bytes.size > MAX_EXPORT_BYTES) return@post
+      if (bytes.size.toLong() > MAX_EXPORT_BYTES) return@post
       val safeName = sanitizeExportFilename(filename)
-      onExportReady(bytes, safeName)
+      val outFile = createExportTempFile() ?: return@post
+      val ok = runCatching {
+        FileOutputStream(outFile).use { it.write(bytes) }
+        true
+      }.getOrDefault(false)
+      if (ok) {
+        onExportFileReady(outFile, safeName)
+      } else {
+        outFile.delete()
+      }
+    }
+  }
+
+  @JavascriptInterface
+  fun beginExport(filename: String?): String? {
+    if (exportSessions.size >= MAX_ACTIVE_EXPORT_SESSIONS) {
+      cleanupAllSessions()
+    }
+    cleanupStaleExportFiles()
+    val token = UUID.randomUUID().toString()
+    val outFile = createExportTempFile(token) ?: return null
+    val safeName = sanitizeExportFilename(filename)
+    exportSessions[token] = ExportSession(file = outFile, fileName = safeName)
+    return token
+  }
+
+  @JavascriptInterface
+  fun appendExportChunk(token: String?, base64Chunk: String?): Boolean {
+    if (token.isNullOrBlank() || base64Chunk.isNullOrEmpty()) return false
+    val session = exportSessions[token] ?: return false
+    val decoded = runCatching { Base64.decode(base64Chunk, Base64.DEFAULT) }.getOrNull() ?: return false
+    synchronized(session) {
+      if (session.totalBytes + decoded.size > MAX_EXPORT_BYTES) {
+        exportSessions.remove(token)
+        session.file.delete()
+        return false
+      }
+      return runCatching {
+        FileOutputStream(session.file, true).use { fos ->
+          fos.write(decoded)
+        }
+        session.totalBytes += decoded.size
+        true
+      }.getOrElse {
+        exportSessions.remove(token)
+        session.file.delete()
+        false
+      }
+    }
+  }
+
+  @JavascriptInterface
+  fun finishExport(token: String?): Boolean {
+    if (token.isNullOrBlank()) return false
+    val session = exportSessions.remove(token) ?: return false
+    mainHandler.post {
+      val currentUrl = webViewProvider()?.url
+      if (currentUrl == null || !currentUrl.startsWith("https://$ASSET_HOST/") || !session.file.exists()) {
+        session.file.delete()
+        return@post
+      }
+      onExportFileReady(session.file, session.fileName)
+    }
+    return true
+  }
+
+  @JavascriptInterface
+  fun cancelExport(token: String?) {
+    if (token.isNullOrBlank()) return
+    exportSessions.remove(token)?.file?.delete()
+  }
+
+  @JavascriptInterface
+  fun sharePngDataUrl(dataUrl: String?, title: String?, text: String?): Boolean {
+    if (dataUrl.isNullOrBlank() || !dataUrl.startsWith("data:image/png", ignoreCase = true) || dataUrl.length > MAX_EXPORT_DATA_URL_CHARS) {
+      return false
+    }
+    val bytes = decodeDataUrlBytes(dataUrl) ?: return false
+    if (bytes.size < 8 || bytes.size > MAX_SHARE_PNG_BYTES) return false
+    val isPng =
+        bytes[0] == 0x89.toByte() &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte() &&
+            bytes[4] == 0x0D.toByte() &&
+            bytes[5] == 0x0A.toByte() &&
+            bytes[6] == 0x1A.toByte() &&
+            bytes[7] == 0x0A.toByte()
+    if (!isPng) return false
+
+    mainHandler.post {
+      val wv = webViewProvider() ?: return@post
+      val currentUrl = wv.url ?: return@post
+      if (!currentUrl.startsWith("https://$ASSET_HOST/")) return@post
+
+      runCatching {
+        val shareDir = File(context.cacheDir, "shared").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 30L * 60L * 1000L
+        shareDir.listFiles()?.forEach { oldFile ->
+          if (oldFile.lastModified() < cutoff) oldFile.delete()
+        }
+        val outFile = File(shareDir, "nyxen_cita_${UUID.randomUUID()}.png")
+        FileOutputStream(outFile).use { it.write(bytes) }
+        val contentUri =
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                outFile,
+            )
+        val shareIntent =
+            Intent(Intent.ACTION_SEND).apply {
+              type = "image/png"
+              putExtra(Intent.EXTRA_STREAM, contentUri)
+              if (!title.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, title.take(200))
+              if (!text.isNullOrBlank()) putExtra(Intent.EXTRA_TEXT, text.take(1000))
+              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        val chooser = Intent.createChooser(shareIntent, title?.takeIf { it.isNotBlank() })
+        context.startActivity(chooser)
+      }
+    }
+    return true
+  }
+
+  fun cleanupAllSessions() {
+    exportSessions.values.forEach { it.file.delete() }
+    exportSessions.clear()
+  }
+
+  private fun createExportTempFile(token: String = UUID.randomUUID().toString()): File? {
+    return runCatching { File(context.cacheDir, "export_$token.tmp") }.getOrNull()
+  }
+
+  private fun cleanupStaleExportFiles() {
+    val activePaths = exportSessions.values.map { it.file.absolutePath }.toSet()
+    val cutoff = System.currentTimeMillis() - 10L * 60L * 1000L
+    context.cacheDir.listFiles()?.forEach { file ->
+      if (
+          file.name.startsWith("export_") &&
+              file.name.endsWith(".tmp") &&
+              file.lastModified() < cutoff &&
+              file.absolutePath !in activePaths
+      ) {
+        file.delete()
+      }
     }
   }
 }
@@ -337,6 +493,7 @@ private class NyxenNavigationBridge(
     private val webViewProvider: () -> WebView?,
     private val onReaderActiveChanged: (Boolean) -> Unit,
     private val onKeepScreenOnChanged: (Boolean) -> Unit,
+    private val onAppBackgroundChanged: (Int) -> Unit,
     private val onReaderAppReady: (WebView) -> Unit,
 ) {
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -360,6 +517,40 @@ private class NyxenNavigationBridge(
   }
 
   @JavascriptInterface
+  fun setAppBackground(hexColor: String?) {
+    if (hexColor.isNullOrBlank()) return
+    val parsed = parseSafeHexColor(hexColor) ?: return
+    mainHandler.post {
+      val wv = webViewProvider() ?: return@post
+      val currentUrl = wv.url ?: return@post
+      if (!currentUrl.startsWith("https://$ASSET_HOST/")) return@post
+      wv.setBackgroundColor(parsed)
+      onAppBackgroundChanged(parsed)
+    }
+  }
+
+  @JavascriptInterface
+  fun openExternalUrl(rawUrl: String?) {
+    if (rawUrl.isNullOrBlank()) return
+    mainHandler.post {
+      val wv = webViewProvider() ?: return@post
+      val currentUrl = wv.url ?: return@post
+      if (!currentUrl.startsWith("https://$ASSET_HOST/")) return@post
+      val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return@post
+      val scheme = uri.scheme?.lowercase() ?: return@post
+      if ((scheme == "https" || scheme == "http") && !uri.host.isNullOrBlank()) {
+        runCatching {
+          val externalIntent =
+              Intent(Intent.ACTION_VIEW, uri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+              }
+          wv.context.startActivity(externalIntent)
+        }
+      }
+    }
+  }
+
+  @JavascriptInterface
   fun notifyReaderReady() {
     mainHandler.post {
       val wv = webViewProvider() ?: return@post
@@ -370,21 +561,31 @@ private class NyxenNavigationBridge(
   }
 }
 
+private fun parseSafeHexColor(raw: String): Int? {
+  val trimmed = raw.trim()
+  if (!Regex("^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$").matches(trimmed)) return null
+  return runCatching { Color.parseColor(trimmed) }.getOrNull()
+}
+
 @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
 @Composable
 fun FullscreenWebViewScreen(
     url: String,
+    hostBgColor: Int = Color.parseColor(DEFAULT_BG_HEX),
     onWebViewReady: (WebView?) -> Unit = {},
     onReaderActiveChanged: (Boolean) -> Unit = {},
     onKeepScreenOnChanged: (Boolean) -> Unit = {},
+    onAppBackgroundChanged: (Int) -> Unit = {},
     onReaderAppReady: (WebView) -> Unit = {},
     externalEpubProvider: (String) -> PendingExternalEpub? = { null },
 ) {
   val context = LocalContext.current
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
-  var pendingExportBytes by remember { mutableStateOf<ByteArray?>(null) }
+  var pendingExportFile by remember { mutableStateOf<File?>(null) }
   var lastBackPressAt by remember { mutableLongStateOf(0L) }
+  val exportIoExecutor = remember { Executors.newSingleThreadExecutor() }
+  var exportBridgeRef by remember { mutableStateOf<NyxenExportBridge?>(null) }
 
   val filePickerLauncher =
       rememberLauncherForActivityResult(
@@ -413,14 +614,29 @@ fun FullscreenWebViewScreen(
       rememberLauncherForActivityResult(
           contract = ActivityResultContracts.CreateDocument("*/*")
       ) { targetUri ->
-        val bytes = pendingExportBytes
-        pendingExportBytes = null
-        if (targetUri != null && bytes != null) {
-          runCatching {
-            context.contentResolver.openOutputStream(targetUri)?.use { stream ->
-              stream.write(bytes)
-              stream.flush()
+        val sourceFile = pendingExportFile
+        pendingExportFile = null
+        if (sourceFile == null) return@rememberLauncherForActivityResult
+        if (targetUri == null) {
+          sourceFile.delete()
+          return@rememberLauncherForActivityResult
+        }
+        exportIoExecutor.execute {
+          try {
+            context.contentResolver.openOutputStream(targetUri)?.use { out ->
+              FileInputStream(sourceFile).use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                  val read = input.read(buffer)
+                  if (read <= 0) break
+                  out.write(buffer, 0, read)
+                }
+                out.flush()
+              }
             }
+          } catch (_: Throwable) {
+          } finally {
+            sourceFile.delete()
           }
         }
       }
@@ -459,7 +675,10 @@ fun FullscreenWebViewScreen(
     onDispose {
       pendingFileCallback?.onReceiveValue(null)
       pendingFileCallback = null
-      pendingExportBytes = null
+      pendingExportFile?.delete()
+      pendingExportFile = null
+      exportBridgeRef?.cleanupAllSessions()
+      exportIoExecutor.shutdownNow()
       onReaderActiveChanged(false)
       onWebViewReady(null)
       webViewRef?.apply {
@@ -470,210 +689,237 @@ fun FullscreenWebViewScreen(
     }
   }
 
-  AndroidView(
-      modifier = Modifier.fillMaxSize().testTag("main_webview"),
-      factory = { viewContext ->
-        WebView(viewContext).apply {
-          layoutParams =
-              ViewGroup.LayoutParams(
-                  ViewGroup.LayoutParams.MATCH_PARENT,
-                  ViewGroup.LayoutParams.MATCH_PARENT,
-              )
-          setBackgroundColor(Color.parseColor("#121212"))
-          overScrollMode = WebView.OVER_SCROLL_NEVER
-
-          settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            allowFileAccess = false
-            allowFileAccessFromFileURLs = false
-            allowUniversalAccessFromFileURLs = false
-            allowContentAccess = true
-            setGeolocationEnabled(false)
-            @Suppress("DEPRECATION")
-            saveFormData = false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-              safeBrowsingEnabled = true
-            }
-            mediaPlaybackRequiresUserGesture = false
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            setSupportMultipleWindows(false)
-            setSupportZoom(false)
-            builtInZoomControls = false
-            displayZoomControls = false
-          }
-
-          addJavascriptInterface(
-              NyxenExportBridge(
-                  webViewProvider = { this },
-                  onExportReady = { bytes, safeName ->
-                    pendingExportBytes = bytes
-                    createDocumentLauncher.launch(safeName)
-                  },
-              ),
-              "NyxenAndroidExport",
-          )
-
-          addJavascriptInterface(
-              NyxenNavigationBridge(
-                  webViewProvider = { this },
-                  onReaderActiveChanged = onReaderActiveChanged,
-                  onKeepScreenOnChanged = onKeepScreenOnChanged,
-                  onReaderAppReady = onReaderAppReady,
-              ),
-              "NyxenAndroidNav",
-          )
-
-          setDownloadListener { downloadUrl, _, contentDisposition, mimeType, _ ->
-            if (downloadUrl.isNullOrBlank()) return@setDownloadListener
-            val guessedName =
-                sanitizeExportFilename(
-                    URLUtil.guessFileName(downloadUrl, contentDisposition, mimeType)
+  Box(
+      modifier =
+          Modifier.fillMaxSize().background(ComposeColor(hostBgColor)).imePadding(),
+  ) {
+    AndroidView(
+        modifier = Modifier.fillMaxSize().testTag("main_webview"),
+        factory = { viewContext ->
+          WebView(viewContext).apply {
+            layoutParams =
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
                 )
-            when {
-              downloadUrl.startsWith("data:") -> {
-                if (downloadUrl.length > MAX_EXPORT_DATA_URL_CHARS) return@setDownloadListener
-                val bytes = decodeDataUrlBytes(downloadUrl) ?: return@setDownloadListener
-                if (bytes.size > MAX_EXPORT_BYTES) return@setDownloadListener
-                pendingExportBytes = bytes
-                createDocumentLauncher.launch(guessedName)
+            setBackgroundColor(hostBgColor)
+            overScrollMode = WebView.OVER_SCROLL_NEVER
+
+            settings.apply {
+              javaScriptEnabled = true
+              domStorageEnabled = true
+              allowFileAccess = false
+              allowFileAccessFromFileURLs = false
+              allowUniversalAccessFromFileURLs = false
+              allowContentAccess = true
+              setGeolocationEnabled(false)
+              @Suppress("DEPRECATION")
+              saveFormData = false
+              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                safeBrowsingEnabled = true
               }
-              downloadUrl.startsWith("blob:https://$ASSET_HOST/") -> {
-                val quotedUrl = JSONObject.quote(downloadUrl)
-                val quotedName = JSONObject.quote(guessedName)
-                val js =
-                    """
-                    (function(){
-                      fetch($quotedUrl)
-                        .then(function(r){ return r.blob(); })
-                        .then(function(b){
-                          var fr = new FileReader();
-                          fr.onloadend = function(){
-                            if (window.NyxenAndroidExport && typeof fr.result === 'string') {
-                              window.NyxenAndroidExport.saveDataUrl(fr.result, $quotedName);
-                            }
-                          };
-                          fr.readAsDataURL(b);
-                        })
-                        .catch(function(){});
-                    })();
-                    """.trimIndent()
-                evaluateJavascript(js, null)
-              }
-              downloadUrl.startsWith("https://") -> {
-                runCatching {
-                  val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).apply {
-                    addCategory(Intent.CATEGORY_BROWSABLE)
-                  }
-                  viewContext.startActivity(viewIntent)
-                }
-              }
+              mediaPlaybackRequiresUserGesture = false
+              useWideViewPort = true
+              loadWithOverviewMode = true
+              mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+              setSupportMultipleWindows(false)
+              setSupportZoom(false)
+              builtInZoomControls = false
+              displayZoomControls = false
             }
-          }
 
-          webChromeClient =
-              object : WebChromeClient() {
-                override fun onShowFileChooser(
-                    webView: WebView?,
-                    filePathCallback: ValueCallback<Array<Uri>>?,
-                    fileChooserParams: FileChooserParams?,
-                ): Boolean {
-                  pendingFileCallback?.onReceiveValue(null)
-                  pendingFileCallback = filePathCallback
+            val bridge =
+                NyxenExportBridge(
+                    context = viewContext,
+                    webViewProvider = { this },
+                    onExportFileReady = { tempFile, safeName ->
+                      pendingExportFile?.delete()
+                      pendingExportFile = tempFile
+                      createDocumentLauncher.launch(safeName)
+                    },
+                )
+            exportBridgeRef = bridge
+            addJavascriptInterface(bridge, "NyxenAndroidExport")
 
-                  val intent =
+            addJavascriptInterface(
+                NyxenNavigationBridge(
+                    webViewProvider = { this },
+                    onReaderActiveChanged = onReaderActiveChanged,
+                    onKeepScreenOnChanged = onKeepScreenOnChanged,
+                    onAppBackgroundChanged = onAppBackgroundChanged,
+                    onReaderAppReady = onReaderAppReady,
+                ),
+                "NyxenAndroidNav",
+            )
+
+            setDownloadListener { downloadUrl, _, contentDisposition, mimeType, _ ->
+              if (downloadUrl.isNullOrBlank()) return@setDownloadListener
+              val guessedName =
+                  sanitizeExportFilename(
+                      URLUtil.guessFileName(downloadUrl, contentDisposition, mimeType)
+                  )
+              when {
+                downloadUrl.startsWith("data:") -> {
+                  if (downloadUrl.length > MAX_EXPORT_DATA_URL_CHARS) return@setDownloadListener
+                  val bytes = decodeDataUrlBytes(downloadUrl) ?: return@setDownloadListener
+                  if (bytes.size.toLong() > MAX_EXPORT_BYTES) return@setDownloadListener
+                  val outFile =
                       runCatching {
-                            fileChooserParams?.createIntent()?.apply {
-                              if (
-                                  fileChooserParams.mode ==
-                                      FileChooserParams.MODE_OPEN_MULTIPLE
-                              ) {
-                                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                            File(viewContext.cacheDir, "export_${UUID.randomUUID()}.tmp").also { f ->
+                              FileOutputStream(f).use { it.write(bytes) }
+                            }
+                          }
+                          .getOrNull() ?: return@setDownloadListener
+                  pendingExportFile?.delete()
+                  pendingExportFile = outFile
+                  createDocumentLauncher.launch(guessedName)
+                }
+                downloadUrl.startsWith("blob:https://$ASSET_HOST/") -> {
+                  val quotedUrl = JSONObject.quote(downloadUrl)
+                  val quotedName = JSONObject.quote(guessedName)
+                  val js =
+                      """
+                      (function(){
+                        var bridge = window.NyxenAndroidExport;
+                        if (!bridge || typeof bridge.beginExport !== 'function') return;
+                        fetch($quotedUrl)
+                          .then(function(r){ return r.blob(); })
+                          .then(async function(b){
+                            var token = bridge.beginExport($quotedName);
+                            if (!token) return;
+                            var chunkSize = 524288;
+                            for (var offset = 0; offset < b.size; offset += chunkSize) {
+                              var buf = await b.slice(offset, offset + chunkSize).arrayBuffer();
+                              var bytes = new Uint8Array(buf);
+                              var bin = '';
+                              for (var i = 0; i < bytes.length; i += 16384) {
+                                bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 16384));
+                              }
+                              if (!bridge.appendExportChunk(token, btoa(bin))) {
+                                bridge.cancelExport(token);
+                                return;
                               }
                             }
-                          }
-                          .getOrNull()
-                          ?: Intent(Intent.ACTION_GET_CONTENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "*/*"
-                            if (
-                                fileChooserParams?.mode ==
-                                    FileChooserParams.MODE_OPEN_MULTIPLE
-                            ) {
-                              putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                            }
-                          }
+                            bridge.finishExport(token);
+                          })
+                          .catch(function(){});
+                      })();
+                      """.trimIndent()
+                  evaluateJavascript(js, null)
+                }
+                downloadUrl.startsWith("https://") && !downloadUrl.startsWith("https://$ASSET_HOST/") -> {
+                  runCatching {
+                    val viewIntent =
+                        Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).apply {
+                          addCategory(Intent.CATEGORY_BROWSABLE)
+                        }
+                    viewContext.startActivity(viewIntent)
+                  }
+                }
+              }
+            }
 
-                  val launched = runCatching { filePickerLauncher.launch(intent) }.isSuccess
-                  if (!launched) {
+            webChromeClient =
+                object : WebChromeClient() {
+                  override fun onShowFileChooser(
+                      webView: WebView?,
+                      filePathCallback: ValueCallback<Array<Uri>>?,
+                      fileChooserParams: FileChooserParams?,
+                  ): Boolean {
                     pendingFileCallback?.onReceiveValue(null)
-                    pendingFileCallback = null
-                  }
-                  return launched
-                }
-              }
+                    pendingFileCallback = filePathCallback
 
-          webViewClient =
-              object : WebViewClient() {
-                override fun shouldInterceptRequest(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                ): WebResourceResponse? {
-                  val reqUrl = request?.url ?: return null
-                  if (
-                      reqUrl.scheme?.lowercase() != "https" ||
-                          reqUrl.host?.lowercase() != ASSET_HOST
-                  ) {
-                    return null
-                  }
-                  val reqPath = reqUrl.path.orEmpty()
-                  if (reqPath.startsWith(EXTERNAL_EPUB_PATH_PREFIX)) {
-                    val token = reqPath.removePrefix(EXTERNAL_EPUB_PATH_PREFIX)
-                    return openExternalEpubResponse(token, externalEpubProvider)
-                  }
-                  return openLocalAssetResponse(viewContext, reqPath)
-                }
+                    val acceptTypes =
+                        fileChooserParams
+                            ?.acceptTypes
+                            ?.flatMap { it.split(',') }
+                            ?.map { it.trim().lowercase() }
+                            ?.filter { it.isNotEmpty() }
+                            .orEmpty()
+                    val isImageOnly =
+                        acceptTypes.isNotEmpty() && acceptTypes.all { it.startsWith("image/") }
+                    val allowMultiple =
+                        fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
 
-                override fun shouldOverrideUrlLoading(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                ): Boolean {
-                  val targetUri: Uri = request?.url ?: return true
-                  val scheme = targetUri.scheme?.lowercase() ?: return true
-                  val host = targetUri.host?.lowercase()
+                    val intent =
+                        Intent(Intent.ACTION_GET_CONTENT).apply {
+                          addCategory(Intent.CATEGORY_OPENABLE)
+                          type = if (isImageOnly) "image/*" else "*/*"
+                          if (allowMultiple) {
+                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                          }
+                        }
 
-                  if (scheme == "https" && host == ASSET_HOST) {
-                    return false
-                  }
-                  if (targetUri.toString() == "about:blank") {
-                    return false
-                  }
-
-                  // Only permit external HTTP/HTTPS navigation triggered by a genuine user gesture in the main frame
-                  if ((scheme == "https" || scheme == "http") && request.isForMainFrame && request.hasGesture()) {
-                    runCatching {
-                      val externalIntent = Intent(Intent.ACTION_VIEW, targetUri).apply {
-                        addCategory(Intent.CATEGORY_BROWSABLE)
-                      }
-                      viewContext.startActivity(externalIntent)
+                    val launched = runCatching { filePickerLauncher.launch(intent) }.isSuccess
+                    if (!launched) {
+                      pendingFileCallback?.onReceiveValue(null)
+                      pendingFileCallback = null
                     }
+                    return launched
                   }
-                  return true
                 }
-              }
 
-          loadUrl(url)
-          webViewRef = this
-          onWebViewReady(this)
-        }
-      },
-      update = { webView ->
-        webViewRef = webView
-        onWebViewReady(webView)
-      },
-  )
+            webViewClient =
+                object : WebViewClient() {
+                  override fun shouldInterceptRequest(
+                      view: WebView?,
+                      request: WebResourceRequest?,
+                  ): WebResourceResponse? {
+                    val reqUrl = request?.url ?: return null
+                    if (
+                        reqUrl.scheme?.lowercase() != "https" ||
+                            reqUrl.host?.lowercase() != ASSET_HOST
+                    ) {
+                      return null
+                    }
+                    val reqPath = reqUrl.path.orEmpty()
+                    if (reqPath.startsWith(EXTERNAL_EPUB_PATH_PREFIX)) {
+                      val token = reqPath.removePrefix(EXTERNAL_EPUB_PATH_PREFIX)
+                      return openExternalEpubResponse(token, externalEpubProvider)
+                    }
+                    return openLocalAssetResponse(viewContext, reqPath)
+                  }
+
+                  override fun shouldOverrideUrlLoading(
+                      view: WebView?,
+                      request: WebResourceRequest?,
+                  ): Boolean {
+                    val targetUri: Uri = request?.url ?: return true
+                    val scheme = targetUri.scheme?.lowercase() ?: return true
+                    val host = targetUri.host?.lowercase()
+
+                    if (scheme == "https" && host == ASSET_HOST) {
+                      return false
+                    }
+                    if (targetUri.toString() == "about:blank") {
+                      return false
+                    }
+
+                    // Permit external HTTP/HTTPS navigation triggered by a genuine user gesture (including iframe links)
+                    if ((scheme == "https" || scheme == "http") && !host.isNullOrBlank() && request.hasGesture()) {
+                      runCatching {
+                        val externalIntent =
+                            Intent(Intent.ACTION_VIEW, targetUri).apply {
+                              addCategory(Intent.CATEGORY_BROWSABLE)
+                            }
+                        viewContext.startActivity(externalIntent)
+                      }
+                    }
+                    return true
+                  }
+                }
+
+            loadUrl(url)
+            webViewRef = this
+            onWebViewReady(this)
+          }
+        },
+        update = { webView ->
+          webViewRef = webView
+          onWebViewReady(webView)
+        },
+    )
+  }
 }
 
 private fun decodeDataUrlBytes(dataUrl: String): ByteArray? {

@@ -15476,7 +15476,16 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     safeOn("externalLinkModal", "click", (e) => {
       if (e.target && e.target.id === "externalLinkModal") closeExternalLinkModal();
     });
-    safeOn("externalLinkOpenAnchor", "click", () => {
+    safeOn("externalLinkOpenAnchor", "click", (e) => {
+      try {
+        const navBridge = window.NyxenAndroidNav || (window.parent && window.parent.NyxenAndroidNav);
+        if (navBridge && typeof navBridge.openExternalUrl === "function" && activeExternalLinkUrl) {
+          if (e && typeof e.preventDefault === "function") e.preventDefault();
+          navBridge.openExternalUrl(activeExternalLinkUrl);
+          closeExternalLinkModal();
+          return;
+        }
+      } catch (err) {}
       setTimeout(closeExternalLinkModal, 120);
     });
     safeOn("btnCopyExternalLink", "click", async () => {
@@ -17954,6 +17963,19 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       if (!canvas || !activeQuoteCardState.highlight || !activeQuoteCardState.book) return;
       try {
         const pngBytes = canvasToPngUint8Array(canvas);
+        const exportBridge = window.NyxenAndroidExport || (window.parent && window.parent.NyxenAndroidExport);
+        if (exportBridge && typeof exportBridge.sharePngDataUrl === "function") {
+          let bin = "";
+          for (let i = 0; i < pngBytes.length; i += 16384) {
+            bin += String.fromCharCode.apply(null, pngBytes.subarray(i, i + 16384));
+          }
+          const dataUrl = "data:image/png;base64," + btoa(bin);
+          const shareTitle = activeQuoteCardState.book.title || "Nyxen";
+          const shareText = `"${activeQuoteCardState.highlight.text}" — ${activeQuoteCardState.book.title || ""}`;
+          if (exportBridge.sharePngDataUrl(dataUrl, shareTitle, shareText)) {
+            return;
+          }
+        }
         const file = new File([pngBytes], "nyxen_cita.png", { type: "image/png" });
         const nav = (window.parent && window.parent !== window && window.parent.navigator && typeof window.parent.navigator.share === "function")
           ? window.parent.navigator
@@ -19463,6 +19485,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
         syncSwitchTrack(readingTimeEl);
       }
       syncNativeScreenWakeLock();
+      try {
+        const navBridge = window.NyxenAndroidNav || (window.parent && window.parent.NyxenAndroidNav);
+        if (navBridge && typeof navBridge.setAppBackground === "function" && typeof appConfig.bg === "string") {
+          navBridge.setAppBackground(appConfig.bg);
+        }
+      } catch (e) {}
       if (typeof updateReaderBottomProgressBar === "function") {
         updateReaderBottomProgressBar();
       }
@@ -20135,17 +20163,6 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       const handled = handleAppBackAction();
       syncLocalNavState(true);
       return Boolean(handled);
-    };
-
-    window.__nyxenPageStep = function (dir) {
-      if (!isNavElementVisible("viewReader")) return false;
-      const stepDir = dir >= 0 ? 1 : -1;
-      if (readerConfig.readingMode === "paginated") {
-        stepReaderPage(stepDir);
-      } else if (scrollArea) {
-        scrollArea.scrollBy({ top: stepDir * getReaderPageStep(), behavior: "smooth" });
-      }
-      return true;
     };
 
     window.addEventListener("DOMContentLoaded", () => {
