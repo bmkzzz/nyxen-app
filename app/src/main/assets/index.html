@@ -6,7 +6,7 @@
     <title>Nyxen - EPUB Reader</title>
     <meta name="description" content="Lector de libros EPUB local con biblioteca personalizable, anotaciones y temas de lectura." />
     <meta name="theme-color" content="#121212" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: blob: https://fonts.gstatic.com; img-src 'self' data: blob: https: http:; media-src 'self' data: blob: https:; connect-src 'self' https://api.dictionaryapi.dev https://en.wiktionary.org https://es.wiktionary.org https://raw.githubusercontent.com; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none';" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data: blob:; img-src 'self' data: blob: https: http:; media-src 'self' data: blob: https:; connect-src 'self' https://api.dictionaryapi.dev https://en.wiktionary.org https://es.wiktionary.org https://raw.githubusercontent.com; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none';" />
     <script>
       window.__NYXEN_ANDROID_WEBVIEW__ = true;
       window.addEventListener("beforeinstallprompt", function (e) {
@@ -18,6 +18,15 @@
           var frame = document.querySelector("iframe");
           if (frame && frame.contentWindow && typeof frame.contentWindow.__nyxenHandleNativeBack === "function") {
             return Boolean(frame.contentWindow.__nyxenHandleNativeBack());
+          }
+        } catch (e) {}
+        return false;
+      };
+      window.__nyxenOnAppForeground = function () {
+        try {
+          var frame = document.querySelector("iframe");
+          if (frame && frame.contentWindow && typeof frame.contentWindow.__nyxenOnAppForeground === "function") {
+            return Boolean(frame.contentWindow.__nyxenOnAppForeground());
           }
         } catch (e) {}
         return false;
@@ -72,11 +81,10 @@
         return true;
       };
     </script>
-    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+    <style>
+      @font-face { font-family: 'DM Sans'; src: url('/fonts/dm_sans.ttf') format('truetype'); font-weight: 100 900; font-style: normal; font-display: swap; }
+      @font-face { font-family: 'Plus Jakarta Sans'; src: url('/fonts/plus_jakarta_sans.ttf') format('truetype'); font-weight: 100 900; font-style: normal; font-display: swap; }
+    </style>
     <script type="module" crossorigin src="/assets/index-CTJGa2Vp.js"></script>
     <link rel="stylesheet" crossorigin href="/assets/index-KWlw-ZHE.css">
   </head>

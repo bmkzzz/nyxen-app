@@ -69,6 +69,7 @@ private const val EXTERNAL_EPUB_PATH_PREFIX = "/__external_epub/"
 private const val EXIT_CONFIRM_WINDOW_MS = 2000L
 private const val PREFS_NAME = "nyxen_prefs"
 private const val KEY_APP_BG_COLOR = "app_bg_color"
+private const val KEY_PIN_PROTECTED = "pin_protected"
 private const val DEFAULT_BG_HEX = "#121212"
 private const val MAX_EXPORT_BYTES = 250L * 1024L * 1024L
 private const val MAX_EXPORT_DATA_URL_CHARS = 32 * 1024 * 1024
@@ -91,7 +92,10 @@ private data class ExportSession(
 class MainActivity : ComponentActivity() {
   @Volatile private var isReaderActiveInWeb: Boolean = false
   @Volatile private var isKeepScreenOnEnabled: Boolean = false
+  @Volatile private var isPinProtected: Boolean = false
   @Volatile private var isWebAppReady: Boolean = false
+  @Volatile private var suppressNextBackgroundLock: Boolean = false
+  @Volatile private var wasStoppedForBackground: Boolean = false
   @Volatile private var pendingExternalEpub: PendingExternalEpub? = null
   private val externalEpubsByToken = ConcurrentHashMap<String, PendingExternalEpub>()
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -105,6 +109,8 @@ class MainActivity : ComponentActivity() {
 
     val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     val initialBgColor = prefs.getInt(KEY_APP_BG_COLOR, Color.parseColor(DEFAULT_BG_HEX))
+    isPinProtected = prefs.getBoolean(KEY_PIN_PROTECTED, false)
+    updateSecureWindowFlag()
     window.decorView.setBackgroundColor(initialBgColor)
 
     setContent {
@@ -122,11 +128,17 @@ class MainActivity : ComponentActivity() {
             isKeepScreenOnEnabled = enabled
             updateKeepScreenOnFlag()
           },
+          onPinProtectedChanged = { enabled ->
+            isPinProtected = enabled
+            updateSecureWindowFlag()
+            prefs.edit().putBoolean(KEY_PIN_PROTECTED, enabled).apply()
+          },
           onAppBackgroundChanged = { newColorInt ->
             hostBgColor = newColorInt
             window.decorView.setBackgroundColor(newColorInt)
             prefs.edit().putInt(KEY_APP_BG_COLOR, newColorInt).apply()
           },
+          onLaunchingExternalFlow = { suppressNextBackgroundLock = true },
           onReaderAppReady = { webView ->
             isWebAppReady = true
             dispatchPendingExternalEpub(webView)
@@ -142,6 +154,41 @@ class MainActivity : ComponentActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     handleIncomingEpubIntent(intent)
+  }
+
+  override fun onStart() {
+    super.onStart()
+    if (wasStoppedForBackground) {
+      wasStoppedForBackground = false
+      val shouldSkip = suppressNextBackgroundLock
+      suppressNextBackgroundLock = false
+      if (!shouldSkip && isWebAppReady) {
+        activeWebView?.evaluateJavascript(
+            "window.__nyxenOnAppForeground && window.__nyxenOnAppForeground();",
+            null,
+        )
+      }
+    } else {
+      suppressNextBackgroundLock = false
+    }
+  }
+
+  override fun onStop() {
+    super.onStop()
+    if (!isChangingConfigurations) {
+      if (suppressNextBackgroundLock) {
+        suppressNextBackgroundLock = false
+        wasStoppedForBackground = false
+      } else {
+        wasStoppedForBackground = true
+        if (isPinProtected && isWebAppReady) {
+          activeWebView?.evaluateJavascript(
+              "window.__nyxenOnAppForeground && window.__nyxenOnAppForeground();",
+              null,
+          )
+        }
+      }
+    }
   }
 
   override fun onDestroy() {
@@ -181,6 +228,14 @@ class MainActivity : ComponentActivity() {
       window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     } else {
       window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+  }
+
+  private fun updateSecureWindowFlag() {
+    if (isPinProtected) {
+      window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+    } else {
+      window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
   }
 
@@ -327,6 +382,7 @@ private class NyxenExportBridge(
     private val context: Context,
     private val webViewProvider: () -> WebView?,
     private val onExportFileReady: (file: File, filename: String) -> Unit,
+    private val onLaunchingExternalFlow: () -> Unit,
 ) {
   private val mainHandler = Handler(Looper.getMainLooper())
   private val exportSessions = ConcurrentHashMap<String, ExportSession>()
@@ -458,6 +514,7 @@ private class NyxenExportBridge(
               addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         val chooser = Intent.createChooser(shareIntent, title?.takeIf { it.isNotBlank() })
+        onLaunchingExternalFlow()
         context.startActivity(chooser)
       }
     }
@@ -493,7 +550,9 @@ private class NyxenNavigationBridge(
     private val webViewProvider: () -> WebView?,
     private val onReaderActiveChanged: (Boolean) -> Unit,
     private val onKeepScreenOnChanged: (Boolean) -> Unit,
+    private val onPinProtectedChanged: (Boolean) -> Unit,
     private val onAppBackgroundChanged: (Int) -> Unit,
+    private val onLaunchingExternalFlow: () -> Unit,
     private val onReaderAppReady: (WebView) -> Unit,
 ) {
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -513,6 +572,15 @@ private class NyxenNavigationBridge(
       val currentUrl = webViewProvider()?.url ?: return@post
       if (!currentUrl.startsWith("https://$ASSET_HOST/")) return@post
       onKeepScreenOnChanged(enabled)
+    }
+  }
+
+  @JavascriptInterface
+  fun setPinProtected(enabled: Boolean) {
+    mainHandler.post {
+      val currentUrl = webViewProvider()?.url ?: return@post
+      if (!currentUrl.startsWith("https://$ASSET_HOST/")) return@post
+      onPinProtectedChanged(enabled)
     }
   }
 
@@ -544,6 +612,7 @@ private class NyxenNavigationBridge(
               Intent(Intent.ACTION_VIEW, uri).apply {
                 addCategory(Intent.CATEGORY_BROWSABLE)
               }
+          onLaunchingExternalFlow()
           wv.context.startActivity(externalIntent)
         }
       }
@@ -575,7 +644,9 @@ fun FullscreenWebViewScreen(
     onWebViewReady: (WebView?) -> Unit = {},
     onReaderActiveChanged: (Boolean) -> Unit = {},
     onKeepScreenOnChanged: (Boolean) -> Unit = {},
+    onPinProtectedChanged: (Boolean) -> Unit = {},
     onAppBackgroundChanged: (Int) -> Unit = {},
+    onLaunchingExternalFlow: () -> Unit = {},
     onReaderAppReady: (WebView) -> Unit = {},
     externalEpubProvider: (String) -> PendingExternalEpub? = { null },
 ) {
@@ -735,8 +806,10 @@ fun FullscreenWebViewScreen(
                     onExportFileReady = { tempFile, safeName ->
                       pendingExportFile?.delete()
                       pendingExportFile = tempFile
+                      onLaunchingExternalFlow()
                       createDocumentLauncher.launch(safeName)
                     },
+                    onLaunchingExternalFlow = onLaunchingExternalFlow,
                 )
             exportBridgeRef = bridge
             addJavascriptInterface(bridge, "NyxenAndroidExport")
@@ -746,7 +819,9 @@ fun FullscreenWebViewScreen(
                     webViewProvider = { this },
                     onReaderActiveChanged = onReaderActiveChanged,
                     onKeepScreenOnChanged = onKeepScreenOnChanged,
+                    onPinProtectedChanged = onPinProtectedChanged,
                     onAppBackgroundChanged = onAppBackgroundChanged,
+                    onLaunchingExternalFlow = onLaunchingExternalFlow,
                     onReaderAppReady = onReaderAppReady,
                 ),
                 "NyxenAndroidNav",
@@ -772,6 +847,7 @@ fun FullscreenWebViewScreen(
                           .getOrNull() ?: return@setDownloadListener
                   pendingExportFile?.delete()
                   pendingExportFile = outFile
+                  onLaunchingExternalFlow()
                   createDocumentLauncher.launch(guessedName)
                 }
                 downloadUrl.startsWith("blob:https://$ASSET_HOST/") -> {
@@ -813,6 +889,7 @@ fun FullscreenWebViewScreen(
                         Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)).apply {
                           addCategory(Intent.CATEGORY_BROWSABLE)
                         }
+                    onLaunchingExternalFlow()
                     viewContext.startActivity(viewIntent)
                   }
                 }
@@ -850,6 +927,7 @@ fun FullscreenWebViewScreen(
                           }
                         }
 
+                    onLaunchingExternalFlow()
                     val launched = runCatching { filePickerLauncher.launch(intent) }.isSuccess
                     if (!launched) {
                       pendingFileCallback?.onReceiveValue(null)
@@ -902,6 +980,7 @@ fun FullscreenWebViewScreen(
                             Intent(Intent.ACTION_VIEW, targetUri).apply {
                               addCategory(Intent.CATEGORY_BROWSABLE)
                             }
+                        onLaunchingExternalFlow()
                         viewContext.startActivity(externalIntent)
                       }
                     }
